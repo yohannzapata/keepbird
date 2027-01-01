@@ -80,7 +80,7 @@ nav svg{width:24px;height:24px}nav .gap{flex:1}
 .stage.live .rep{font-size:12px;line-height:16px;color:var(--mut);margin:6px 0 4px 2px}.stage.live .mine .rep{margin:6px 2px 4px 0}.stage.live .msg:not(.mine) .rep{margin-left:38px}
 .stage.live .orig{max-width:min(564px,75%);border-radius:18px;background:#2b2c2e;color:var(--mut)}.stage.live .orig:not(.pic){padding:8px 12px 26px}.stage.live .orig.go{cursor:pointer}.stage.live .orig.go:hover{background:#333437}
 
-#chat:has(~#panel:not([hidden])) #update span{display:none}
+#chat:has(~#panel:not([hidden])) #update span,#chat:has(~#things:not([hidden])) #update span{display:none}
 
 /* the saved chat, shown like Messenger shows it (the export preview uses paper.css alone) */
 .stage.live{padding:0 16px 12px}
@@ -127,7 +127,19 @@ details{border-top:1px solid var(--line)}h3+.fields~details:first-of-type{margin
 /* Messenger sits exactly on top of #slot (drawn there by the app) */
 #mess{border-bottom-left-radius:0;border-bottom-right-radius:0}#slot{flex:1;display:grid;place-items:center;color:var(--mut)}
 #off{position:fixed;inset:0;background:rgba(11,11,11,.85);display:grid;place-items:center;text-align:center;z-index:9}#off h2{font-size:20px;line-height:28px}#off p{color:var(--mut)}
-@media(max-width:1239px){#panel{position:fixed;top:16px;right:16px;bottom:16px;z-index:4;box-shadow:0 0 40px rgba(0,0,0,.7)}}
+/* photos, files and links */
+#things{width:348px;flex:none}#things .scroll{flex:1;overflow-y:auto;padding:0 8px 12px}#things .tabs{padding:0 16px 8px}
+#tKinds{display:flex;gap:6px;padding:4px 16px 8px;flex-wrap:wrap}#tKinds:empty{display:none}#tKinds button{height:30px;padding:0 11px;border-radius:15px;background:var(--soft);font-size:13px;font-weight:600}#tKinds button:hover{background:rgba(255,255,255,.18)}#tKinds button[aria-pressed=true]{background:#e4e6eb;color:#050505}#tKinds small{font-weight:400;font-size:12px;opacity:.75;margin-left:5px}
+#things h3{font-size:13px;line-height:16px;font-weight:600;color:var(--mut);padding:14px 8px 8px}#things h3:first-child{padding-top:6px}
+.tiles{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;padding:0 8px;content-visibility:auto;contain-intrinsic-size:auto 420px}.tiles button{aspect-ratio:1;border-radius:8px;overflow:hidden;background:var(--raised)}.tiles img{width:100%;height:100%;object-fit:cover;display:block}.tiles button.whole img{object-fit:contain;padding:10px}.tiles button:hover img{filter:brightness(1.12)}
+.thing{display:flex;align-items:center;border-radius:8px;padding-right:4px}.thing:hover{background:var(--soft)}.thing>a,.thing>button:first-child{flex:1;min-width:0;display:flex;align-items:center;gap:12px;padding:8px;color:inherit;text-decoration:none}
+.thing .pic{width:44px;height:44px;border-radius:8px;background:var(--soft);display:grid;place-items:center;flex:none;color:var(--mut);overflow:hidden}.thing .pic img{width:100%;height:100%;object-fit:cover}.thing .txt{min-width:0;flex:1}.thing small{display:block;color:var(--mut);font-size:12px;line-height:16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#tBox .hint{padding:4px 8px 8px}#tBox .none{text-align:center;padding:48px 24px;color:var(--mut)}
+.stage.live .bubble.media img{cursor:zoom-in}.stage.live .bubble a{color:inherit;text-decoration:underline;overflow-wrap:anywhere}
+#big{width:100vw;height:100vh;max-width:none;max-height:none;border-radius:0;background:rgba(11,11,11,.96);box-shadow:none;overflow:hidden}#big[open]{display:grid;grid-template:64px minmax(0,1fr)/72px minmax(0,1fr) 72px;place-items:center}
+#big .top{grid-column:1/-1;width:100%;display:flex;align-items:center;gap:8px;padding:0 16px 0 24px}#bigWho{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#bigWho small{color:var(--mut);margin-left:8px}
+#bigPic{max-width:100%;max-height:calc(100vh - 88px);object-fit:contain;margin-bottom:24px;border-radius:4px}#bigPrev svg,#bigNext svg{transform:rotate(-90deg)}#big .round:disabled{opacity:.25}
+@media(max-width:1239px){#panel,#things{position:fixed;top:16px;right:16px;bottom:16px;z-index:4;box-shadow:0 0 40px rgba(0,0,0,.7)}}
 @media(max-width:1000px){#chats{width:280px}#app{gap:8px;padding:8px}#update span{display:none}}
 @media(max-width:700px){#chats{width:72px}#chats .head,#chats .search,#chats .txt{display:none}#list{padding:4px 0}.jump{display:none}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}

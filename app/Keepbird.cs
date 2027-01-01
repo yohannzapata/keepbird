@@ -115,7 +115,7 @@ static class App {
         await page.EnsureCoreWebView2Async(await CoreWebView2Environment.CreateAsync(null, Path.Combine(home, "window"), pageTest > 0 ? new CoreWebView2EnvironmentOptions("--remote-debugging-port=" + pageTest) : null));
         var c = page.CoreWebView2; Lock(c, true);
         c.NavigationStarting += delegate(object s, CoreWebView2NavigationStartingEventArgs e) { if (!e.Uri.StartsWith(Url)) e.Cancel = true; }; // only ever shows Keepbird
-        c.NewWindowRequested += delegate(object s, CoreWebView2NewWindowRequestedEventArgs e) { e.Handled = true; };
+        c.NewWindowRequested += delegate(object s, CoreWebView2NewWindowRequestedEventArgs e) { e.Handled = true; if (e.IsUserInitiated) Outside(e.Uri); }; // links in a chat open in your browser
         c.NavigationCompleted += delegate(object s, CoreWebView2NavigationCompletedEventArgs e) { if (e.IsSuccess) { shown = true; page.Visible = true; wait.Visible = false; page.Focus(); } else if (!shown) ready = true; };
         c.ProcessFailed += delegate(object s, CoreWebView2ProcessFailedEventArgs e) { if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited || e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessUnresponsive) c.Reload(); else Redo(); };
         c.WebMessageReceived += delegate(object s, CoreWebView2WebMessageReceivedEventArgs e) { if (e.Source.StartsWith(Url)) FromPage(e.TryGetWebMessageAsString()); };

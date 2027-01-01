@@ -374,6 +374,20 @@
     if (low.length === text.length) for (let i; (i = low.indexOf(q, at)) >= 0; at = i + q.length) parent.append(text.slice(at, i), mk('mark', '', text.slice(i, i + q.length)));
     parent.append(text.slice(at));
   }
+  const LINK = /\bhttps?:\/\/[^\s<>"']+|\bwww\.[^\s<>"']+\.[^\s<>"']+/gi;
+  function linksIn(text) { // [where, what was written, the address]
+    const out = [];
+    for (const m of (text || '').matchAll(LINK)) {
+      let t = m[0].replace(/[.,!?;:]+$/, ''); if (t.endsWith(')') && !t.includes('(')) t = t.slice(0, -1);
+      try { const u = new URL(/^www/i.test(t) ? 'https://' + t : t); if (u.hostname.includes('.')) out.push([m.index, t, u]); } catch { /* not an address */ }
+    }
+    return out;
+  }
+  const anchorTo = (u) => { const a = mk('a'); a.href = u.href; a.target = '_blank'; a.rel = 'noreferrer noopener'; return a; };
+  function withLinks(text, parent) {
+    let at = 0; for (const [i, t, u] of linksIn(text)) { const a = anchorTo(u); a.textContent = t; parent.append(text.slice(at, i), a); at = i + t.length; }
+    parent.append(text.slice(at));
+  }
   // Draws `only` (a whole part, for an export) into `host`, or what's on screen.
   function render(only, host) {
     const paper = host || $('#paper'), forExport = !!host;
@@ -431,7 +445,7 @@
         for (const u of m.images || []) { const i = mk('img'); i.loading = 'lazy'; i.alt = 'image'; i.src = imgSrc(u); pb.append(i); }
         if (m.video) pb.append(mk('div', 'vid', '▶ video'));
       }
-      if (m.text) { const t = mk('div'); withMarks(m.text, t, mark); b.append(t); }
+      if (m.text) { const t = mk('div'); if (live && !mark) withLinks(m.text, t); else withMarks(m.text, t, mark); b.append(t); }
       if (live && m.text && !m.reply && !(m.images || []).length && emoji.test(m.text)) b.classList.add('big');
       if (live && !m.mine) { const line = mk('div', 'line'); line.append(avatar(isGroup || !me ? { key: '', title: m.sender, pics: 0 } : me), body); wrap.append(line); } else wrap.append(body);
       if (live && m.ts != null) for (const e of own) e.title = when(m.ts);
@@ -472,22 +486,25 @@
   function slide(dir) { const a = anchor(); winStart = Math.max(0, win[0] + dir * (PAGE / 2)); render(); restore(a); }
   $('.stage').addEventListener('scroll', () => { // older and newer messages appear by themselves, like in Messenger
     const s = $('.stage'); if (!job) return;
+    if (s.scrollHeight === put[1] && Math.abs(s.scrollTop - put[0]) > 2) { stuck = false; held = null; } // moved by you, not by a picture loading
     if (s.scrollTop < 200 && win[0] > 0) slide(-1);
     else if (s.scrollTop + s.clientHeight > s.scrollHeight - 200 && win[1] < visible().length) slide(1);
   }, { passive: true });
   function toIndex(i, block) {
     const list = visible(); if (!list[i]) return;
-    stuck = false;
+    stuck = false; held = null;
     if (i < win[0] || i >= win[1]) { winStart = Math.max(0, i - PAGE / 2); render(); }
     const e = $(`[data-uid="${CSS.escape(list[i].uid)}"]`, $('#paper'));
     $$('.hit').forEach((x) => x.classList.remove('hit'));
-    if (e) { e.scrollIntoView({ block }); return e; }
+    if (e) { e.scrollIntoView({ block }); held = [e, block]; mark(); return e; }
   }
-  const toEnd = () => { const s = $('.stage'); s.scrollTop = part != null ? 0 : s.scrollHeight; stuck = part == null; };
+  const toEnd = () => { const s = $('.stage'); s.scrollTop = part != null ? 0 : s.scrollHeight; stuck = part == null; mark(); };
   // Pictures that load a moment later push the newest message down: follow it until you scroll.
-  let stuck = false;
-  for (const e of ['wheel', 'pointerdown', 'keydown', 'touchstart']) $('.stage').addEventListener(e, () => { stuck = false; }, { passive: true });
-  $('.stage').addEventListener('load', () => { if (stuck) $('.stage').scrollTop = $('.stage').scrollHeight; }, true);
+  let put = [0, 0]; const mark = () => { const s = $('.stage'); put = [s.scrollTop, s.scrollHeight]; };
+  let stuck = false, held = null; // held: the message you jumped to stays in view the same way
+  for (const e of ['wheel', 'pointerdown', 'keydown', 'touchstart']) $('.stage').addEventListener(e, () => { stuck = false; held = null; }, { passive: true });
+  const follow = () => { if (stuck) $('.stage').scrollTop = $('.stage').scrollHeight; else if (held && held[0].isConnected) held[0].scrollIntoView({ block: held[1] }); mark(); };
+  $('.stage').addEventListener('load', follow, true); new ResizeObserver(follow).observe($('#paper'));
   function redraw() { // after changing what's shown
     winStart = null; render(); toEnd(); drawParts(); drawHits();
   }
@@ -666,8 +683,93 @@
     else if (k in ONE || k === 'system') { part = null; off.clear(); redraw(); }
   }));
   $('#reset').onclick = () => { S = { ...DEF, people: {}, q: S.q }; senders.forEach(person); keep(); fill(); drawPeople(); part = null; off.clear(); preview(false); redraw(); };
-  function panel(on) { $('#panel').hidden = !on; $('#exportBtn').setAttribute('aria-pressed', on); if (!on && job && !$('#previewNote').hidden) preview(false); }
+  // a side panel makes the chat narrower or wider; what you were reading stays in view
+  function side(id, on) { const a = job && $(id).hidden === on ? anchor() : null; $(id).hidden = !on; if (a) { restore(a, true); if (a.atBottom && part == null) stuck = true; mark(); } }
+  function panel(on) { if (on) things(false); side('#panel', on); $('#exportBtn').setAttribute('aria-pressed', on); if (!on && job && !$('#previewNote').hidden) preview(false); }
   $('#exportBtn').onclick = () => panel($('#panel').hidden); $('#hidePanel').onclick = () => panel(false);
+
+  /* ---------- photos, files and links ---------- */
+  let tab = 'media', kind = 'Photo', all = null; // all: everything in the open chat, newest first
+  function collect() {
+    if (all && all.job === job) return all;
+    all = { job, Photo: [], GIF: [], Sticker: [], Video: [], files: [], links: [] };
+    for (let i = job.msgs.length - 1; i >= 0; i--) {
+      const m = job.msgs[i]; if (m.system) continue;
+      if (m.video) all.Video.push({ m, u: m.images.find((u) => /^\/media\//.test(u)) || '' });
+      else for (let k = m.images.length - 1; k >= 0; k--) if (/^\/media\//.test(m.images[k])) (all[m.kind] || all.Photo).push({ m, u: m.images[k] });
+      if (m.file !== undefined) all.files.push({ m });
+      for (const [, t, u] of linksIn(m.text).reverse()) all.links.push({ m, t, u });
+    }
+    return all;
+  }
+  const byLine = (m) => [m.mine ? 'You' : m.sender, m.ts != null ? day(m.ts) : ''].filter(Boolean).join(' · ');
+  function drawThings() {
+    if ($('#things').hidden || !job) return;
+    const a = collect(), box = $('#tBox'), kinds = $('#tKinds'); box.replaceChildren(); kinds.replaceChildren();
+    for (const b of $$('#tTabs button')) b.setAttribute('aria-pressed', b.dataset.tab === tab);
+    if (tab === 'media') {
+      const has = [['Photo', 'Photos'], ['Video', 'Videos'], ['GIF', 'GIFs'], ['Sticker', 'Stickers']].filter(([k]) => a[k].length);
+      if (has.length && !a[kind].length) kind = has[0][0];
+      for (const [k, name] of has) { const b = mk('button', '', name); b.append(mk('small', '', num(a[k].length))); b.setAttribute('aria-pressed', k === kind); b.onclick = () => { kind = k; drawThings(); box.scrollTop = 0; }; kinds.append(b); }
+    }
+    const list = tab === 'media' ? a[kind] : a[tab], tiles = tab === 'media' && kind !== 'Video';
+    if (!list.length) { box.append(mk('p', 'none', { media: 'No photos or videos in this chat yet.', files: 'No files in this chat yet.', links: 'No links in this chat yet.' }[tab])); return; }
+    if (tab === 'files') box.append(mk('p', 'hint', 'Keepbird saves the names, not the files. Click one to find it in the chat.'));
+    if (tab === 'media' && kind === 'Video') box.append(mk('p', 'hint', "Videos themselves aren't saved. Click one to find it in the chat."));
+    let month = null, into = box;
+    list.forEach((x, i) => {
+      const mo = x.m.ts != null ? monthName(x.m.ts) : 'No date';
+      if (mo !== month) { month = mo; box.append(mk('h3', '', mo)); into = mk('div', tiles ? 'tiles' : ''); box.append(into); }
+      if (tiles) {
+        const b = mk('button', kind === 'Sticker' ? 'whole' : ''), p = mk('img'); p.loading = 'lazy'; p.decoding = 'async'; p.alt = ''; p.src = x.u; p.onerror = () => b.remove();
+        b.title = byLine(x.m); b.setAttribute('aria-label', `${kind === 'GIF' ? kind : kind.toLowerCase()}, ${b.title}`); b.append(p); b.onclick = () => show(list, i); into.append(b); return;
+      }
+      const row = mk('div', 'thing'), main = tab === 'links' ? anchorTo(x.u) : mk('button'), pic = mk('span', 'pic');
+      if (x.u && tab === 'media') { const p = mk('img'); p.loading = 'lazy'; p.alt = ''; p.src = x.u; pic.append(p); } else pic.append(icon(tab === 'links' ? 'link' : tab === 'media' ? 'play' : x.m.kind === 'File' ? 'file' : 'mic'));
+      const t = mk('span', 'txt'), name = tab === 'links' ? x.u.hostname.replace(/^www\./, '') : tab === 'media' ? 'Video' : x.m.file || x.m.kind;
+      t.append(mk('b', 'name', name)); if (tab === 'links') t.append(mk('small', '', (x.u.pathname + x.u.search).replace(/^\/$/, '') || x.u.hostname)); t.append(mk('small', '', byLine(x.m)));
+      main.title = tab === 'links' ? x.u.href : name; main.append(pic, t); row.append(main);
+      if (tab === 'links') { const g = mk('button', 'ic'); g.title = 'Show in chat'; g.setAttribute('aria-label', g.title); g.append(icon('chat')); g.onclick = () => goTo(x.m); row.append(g); } else main.onclick = () => goTo(x.m);
+      into.append(row);
+    });
+  }
+  function goTo(m) { // the message in the chat, whatever is being shown there now
+    if (innerWidth < 1240) things(false);
+    if (!$('#previewNote').hidden) preview(false);
+    const at = () => visible().findIndex((x) => x.uid === m.uid); let i = at();
+    if (i < 0 && part != null) { goPart(null); i = at(); }
+    if (i < 0) { Object.assign(S, { from: '', to: '', onlyMatches: false }); fill(); redraw(); i = at(); }
+    const e = i >= 0 && toIndex(i, 'center'); if (e) e.classList.add('hit');
+  }
+  function things(on) {
+    if (on) panel(false);
+    side('#things', on); $('#thingsBtn').setAttribute('aria-pressed', on); if (on) drawThings(); else $('#tBox').replaceChildren();
+  }
+  $('#thingsBtn').onclick = () => things($('#things').hidden); $('#hideThings').onclick = () => things(false);
+  for (const b of $$('#tTabs button')) b.onclick = () => { tab = b.dataset.tab; drawThings(); $('#tBox').scrollTop = 0; };
+
+  /* one picture, large */
+  let big = [], bigAt = 0;
+  function show(list, i) { big = list; bigAt = i; flip(0); if (!$('#big').open) $('#big').showModal(); }
+  function flip(by) {
+    const i = bigAt + by; if (!big[i]) return; bigAt = i; const { m, u } = big[i];
+    $('#bigPic').src = u; $('#bigPic').alt = `Picture from ${byLine(m)}`; $('#bigWho').replaceChildren(mk('b', '', m.mine ? 'You' : m.sender), mk('small', '', m.ts != null ? when(m.ts) : ''));
+    $('#bigPrev').disabled = !big[i + 1]; $('#bigNext').disabled = !big[i - 1]; // newest first
+  }
+  $('#bigPrev').onclick = () => flip(1); $('#bigNext').onclick = () => flip(-1); $('#bigX').onclick = () => $('#big').close();
+  $('#big').onclick = (e) => { if (e.target === $('#big')) $('#big').close(); };
+  $('#big').onclose = () => { $('#bigPic').removeAttribute('src'); };
+  $('#big').onkeydown = (e) => { if (e.key === 'ArrowLeft') flip(1); else if (e.key === 'ArrowRight') flip(-1); };
+  $('#bigGo').onclick = () => { const m = big[bigAt].m; $('#big').close(); goTo(m); };
+  $('#bigSave').onclick = async () => {
+    const { m, u } = big[bigAt];
+    try { const r = await fetch(u); if (!r.ok) throw 0; download(await r.blob(), `${job.title} ${m.ts != null ? dayKey(m.ts) : ''} ${u.split('/').pop().split('?')[0]}`.replace(/[<>:"/\\|?*]/g, '-')); } catch { $('#bigWho').textContent = "That picture couldn't be saved."; }
+  };
+  $('.stage').addEventListener('click', (e) => {
+    const p = e.target.closest('.bubble.media img'); if (!p || !job || !$('.stage').classList.contains('live')) return;
+    const uid = p.closest('[data-uid]').dataset.uid, a = collect(), list = ['Photo', 'GIF', 'Sticker', 'Video'].map((k) => a[k]).find((l) => l.some((x) => x.m.uid === uid && x.u));
+    if (list) { const pics = list.filter((x) => x.u), n = [...p.parentNode.querySelectorAll('img')].indexOf(p), here = pics.findIndex((x) => x.m.uid === uid && x.u === x.m.images[n]); show(pics, here < 0 ? pics.findIndex((x) => x.m.uid === uid) : here); }
+  });
 
   /* ---------- saved chats ---------- */
   const TINT = ['#f0284a', '#f7923b', '#45bd62', '#2abba7', '#1877f2', '#8c5cf5', '#d656b5', '#6b7c93'];
@@ -718,7 +820,7 @@
     if (exporting || key === picked) return;
     picked = key; job = null; part = null; off.clear(); winStart = null; Object.assign(S, ONE, { q: '' }); $('#q').value = ''; finder(false); fill(); busy('');
     $('.stage').classList.add('live'); $('#previewNote').hidden = true; $('#paper').replaceChildren();
-    localStorage.lastChat = key; drawList(); drawBar(); await load();
+    localStorage.lastChat = key; drawList(); drawBar(); $('#tBox').replaceChildren(); $('#tKinds').replaceChildren(); await load(); $('#tBox').scrollTop = 0;
   }
   async function load() {
     if (loading || exporting || !picked) return; loading = true; const key = picked;
@@ -728,6 +830,7 @@
         const first = !job, a = first ? null : anchor();
         useJob(j); loadedAt = Date.now(); drawBar(); drawPeople();
         if (first) redraw(); else { if (a && a.atBottom) winStart = null; render(); restore(a, true); drawParts(); }
+        const y = $('#tBox').scrollTop; drawThings(); $('#tBox').scrollTop = y;
       }
     } catch { /* tried again at the next look */ }
     loading = false; if (key !== picked) load();
@@ -770,7 +873,7 @@
   }
   function setView(v) {
     view = v; const m = v === 'save';
-    $$('.lib').forEach((e) => (e.id === 'panel' ? (e.hidden = m || $('#exportBtn').getAttribute('aria-pressed') !== 'true') : (e.hidden = m))); $('#mess').hidden = !m;
+    const by = { panel: '#exportBtn', things: '#thingsBtn' }; $$('.lib').forEach((e) => (e.hidden = m || !!by[e.id] && $(by[e.id]).getAttribute('aria-pressed') !== 'true')); $('#mess').hidden = !m;
     $('#navChats').setAttribute('aria-pressed', !m); $('#navSave').setAttribute('aria-pressed', m);
     place();
   }
@@ -828,7 +931,7 @@
       $('#navSave').hidden = $('#another').hidden = !st.app;
       drawList(); drawBar(); drawMess();
       const c = st.chats.find((x) => x.key === picked);
-      if (picked && !c && !exporting) { picked = null; job = null; $('#paper').replaceChildren(); delete localStorage.lastChat; } // its file was moved out of the folder
+      if (picked && !c && !exporting) { picked = null; job = null; things(false); panel(false); $('#paper').replaceChildren(); delete localStorage.lastChat; } // its file was moved out of the folder
       if (c && view === 'chats' && !document.hidden && (!job || (c.updatedAt !== job.stamp && Date.now() - loadedAt > (isSaving(c.key) ? 5000 : 2000)))) load();
     } catch { if (++misses > 2) $('#off').hidden = false; }
     polling = false;
