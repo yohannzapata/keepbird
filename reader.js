@@ -1,0 +1,665 @@
+/*
+ * Keepbird — page reader.
+ *
+ * Injected by chat-saver.js into an isolated world of the Messenger tab (the
+ * page's own scripts can't see it). It reads the messages Messenger has
+ * rendered, gives each one a stable ID, and sends new ones to the program,
+ * which saves them to disk immediately. It talks only to the local program:
+ * requests to /__chatsaver__ are answered by the program inside Chrome and
+ * never leave the computer.
+ *
+ * How Messenger's page is built (Dec 2026):
+ *   [role=main] [role=log]  >  scrolling div  >  list div  >  one div per item
+ *   Message items contain [role=article] and an element whose aria-label is
+ *   "At <when>, <Sender>: <text>"  — <when> is "16:14" (today),
+ *   "Monday 23:51" (this week) or a full date for older messages.
+ *   Only items near the screen are filled in; the rest are empty placeholders.
+ */
+(() => {
+  if (window.__chatSaverLoaded) return;
+  window.__chatSaverLoaded = true;
+
+  const CFG = typeof __OCA_CFG === "object" ? __OCA_CFG : {};
+  const HOST_OK = /(^|\.)messenger\.com$|(^|\.)facebook\.com$/.test(location.hostname) ||
+    (CFG.allowHosts || []).includes(location.host);
+  if (!HOST_OK) return;
+
+  const PACE_MS = CFG.paceMs || 1000;
+  const TOP_WAIT_MS = CFG.topWaitMs || 30000; // how long the top must stay still before it counts as the first message
+  const CAUGHT_UP_MIN = 6; // this many already-saved messages on screen and nothing new = caught up
+  const BOTTOM_WAIT_MS = CFG.bottomWaitMs || 15000; // how long to wait for newer messages to load when going down
+
+  const NOISE = /^(enter,?|seen( by .*)?|sent|delivered|sending\.*|active now|active \d+\s*\w+ ago|typing\.*|new messages?|unread messages?|you sent|message sent .*|edited|original message:?|.+ (is|are) typing\.*|loading\.*)$/i;
+  const TIME_RE = /\d{1,2}[:.]\d{2}(?:\s*[ap]\.?\s?m\.?)?/i;
+  const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+  const DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+
+  async function send(msg) {
+    try {
+      const res = await fetch("/__chatsaver__", { method: "POST", body: JSON.stringify(msg), headers: { "Content-Type": "text/plain" } });
+      const reply = await res.json();
+      if (reply) receive(reply);
+    } catch { /* program not running */ }
+  }
+
+  const st = {
+    chat: null, title: "", ready: false,
+    known: new Set(), complete: false, saved: 0, syncedTs: null,
+    running: false, pacer: null, topSince: 0, lastSize: 0,
+    newThisRun: 0, note: "", scroller: null, hidden: false,
+    at: null, lastProgress: 0,
+  };
+
+  /* ---------------- helpers ---------------- */
+  const norm = (s) => String(s || "").replace(/[  ]/g, " ").replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim();
+  const scrollable = (n) => /auto|scroll/.test(getComputedStyle(n).overflowY) && n.scrollHeight > n.clientHeight + 20;
+  const pad = (n) => String(n).padStart(2, "0");
+  const minuteKey = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+  const fmtWhen = (ms) => new Date(ms).toLocaleString(undefined, { weekday: "short", year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+
+  // 53-bit string hash (cyrb53)
+  function hash(str) {
+    let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+    for (let i = 0; i < str.length; i++) {
+      const ch = str.charCodeAt(i);
+      h1 = Math.imul(h1 ^ ch, 2654435761);
+      h2 = Math.imul(h2 ^ ch, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+  }
+
+  function chatKeyFromUrl() {
+    const m = /\/t\/([^/?#]+)/.exec(location.pathname);
+    return m ? m[1] : null;
+  }
+
+  function threadTitle() {
+    const log = document.querySelector('[role="main"] [role="log"]');
+    const lab = log && /conversation with (.+)$/i.exec(log.getAttribute("aria-label") || "");
+    if (lab) return norm(lab[1]);
+    const h = document.querySelector('[role="main"] h1, [role="main"] h2');
+    let t = h && norm(h.innerText).split("\n")[0];
+    if (!t) t = document.title.replace(/^\(\d+\)\s*/, "").replace(/\s*[|·•-]\s*(Messenger|Facebook).*$/i, "").trim();
+    return (t || "Conversation").replace(/^conversation with\s+/i, "");
+  }
+
+  /* ---------------- where the messages are ---------------- */
+  function findScroller() {
+    const log = document.querySelector('[role="main"] [role="log"]');
+    if (log) {
+      for (const d of log.querySelectorAll("div")) if (scrollable(d)) return d;
+      for (let p = log; p && p !== document.documentElement; p = p.parentElement) if (scrollable(p)) return p;
+    }
+    return null;
+  }
+
+  // The list = the ancestor of the messages with the most children.
+  function findList(scroller) {
+    const art = scroller.querySelector('[role="article"]');
+    if (!art) return null;
+    let best = null, most = 0;
+    for (let p = art.parentElement; p && p !== scroller.parentElement; p = p.parentElement) {
+      if (p.children.length > most) { most = p.children.length; best = p; }
+    }
+    return best;
+  }
+
+  /* ---------------- dates ---------------- */
+  function parseTime(s) {
+    const m = /(\d{1,2})[:.](\d{2})(?::\d{2})?\s*([ap])?\.?\s?(m\.?)?/i.exec(s);
+    if (!m) return null;
+    let h = +m[1];
+    const ap = m[3] && m[3].toLowerCase();
+    if (ap === "p" && h < 12) h += 12;
+    if (ap === "a" && h === 12) h = 0;
+    return { h, min: +m[2], rest: s.replace(m[0], " ") };
+  }
+
+  // "16:14" (today), "Monday 23:51", "Yesterday 9:05", "Nov 18, 2025, 3:47 PM",
+  // "18 November 2025 at 23:51", "11/18/2025, 23:51" -> ms, or null
+  function parseDate(text, now = new Date()) {
+    const s = norm(text);
+    if (!s || s.length > 60) return null;
+    const t = parseTime(s);
+    const rest = (t ? t.rest : s).replace(/\bat\b/gi, " ").replace(/[,·•]/g, " ").replace(/\s+/g, " ").trim();
+    const low = rest.toLowerCase();
+    const base = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const T = (d) => { if (t) d.setHours(t.h, t.min, 0, 0); return d.getTime(); };
+    if (!rest) return t ? T(new Date(base)) : null;
+    if (low === "today") return T(new Date(base));
+    if (low === "yesterday") { const d = new Date(base); d.setDate(d.getDate() - 1); return T(d); }
+    const wd = DAYS.indexOf(low.slice(0, 3));
+    if (wd >= 0 && /^[a-z]+$/.test(low) && low.length <= 9) {
+      // a weekday name means within the last week, never today
+      const d = new Date(base); d.setDate(d.getDate() - (((d.getDay() - wd + 7) % 7) || 7)); return T(d);
+    }
+    const mm = /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?(?=\s|\d|$)/i.exec(rest);
+    if (mm) {
+      const other = rest.replace(mm[0], " ").replace(/\b(mon|tue|wed|thu|fri|sat|sun)[a-z]*\b/i, " ");
+      const y = /\b(19|20)\d{2}\b/.exec(other);
+      const dd = /\b(\d{1,2})\b/.exec(y ? other.replace(y[0], " ") : other);
+      if (!dd) return null;
+      const d = new Date(y ? +y[0] : now.getFullYear(), MONTHS.indexOf(mm[1].toLowerCase()), +dd[1]);
+      if (!y && d > now) d.setFullYear(d.getFullYear() - 1);
+      return T(d);
+    }
+    const nm = /^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})$/.exec(rest);
+    if (nm) {
+      let a = +nm[1], b = +nm[2];
+      const yr = +nm[3] < 100 ? +nm[3] + 2000 : +nm[3];
+      // day-first when the first number can't be a month
+      const [mo, da] = a > 12 ? [b, a] : [a, b];
+      return T(new Date(yr, mo - 1, da));
+    }
+    return null;
+  }
+
+  /* ---------------- reading one item ---------------- */
+  function textWithEmoji(el) {
+    let out = "";
+    const walk = (n) => {
+      if (n.nodeType === 3) out += n.nodeValue;
+      else if (n.nodeType === 1) {
+        if (n.tagName === "IMG") out += n.alt || "";
+        else if (n.tagName === "BR") out += "\n";
+        else n.childNodes.forEach(walk);
+      }
+    };
+    walk(el);
+    return out;
+  }
+
+  function mediaOf(item) {
+    const urls = [];
+    for (const i of item.querySelectorAll("img")) {
+      const r = i.getBoundingClientRect();
+      const w = r.width || +i.getAttribute("width") || i.naturalWidth || 0;
+      const h = r.height || +i.getAttribute("height") || i.naturalHeight || 0;
+      const src = i.currentSrc || i.src;
+      if (w >= 64 && h >= 40 && /^(https?|blob|data):/.test(src)) urls.push(src); // avatars are smaller
+    }
+    let sticker = "";
+    for (const el of item.querySelectorAll('[role="img"][aria-label]')) {
+      const label = el.getAttribute("aria-label") || "";
+      if (!/sticker/i.test(label)) continue;
+      const bg = /url\(["']?([^"')]+)["']?\)/.exec(getComputedStyle(el).backgroundImage || "");
+      const img = el.querySelector("img");
+      if (img && (img.currentSrc || img.src)) urls.push(img.currentSrc || img.src);
+      else if (bg) urls.push(bg[1]);
+      else sticker = label;
+    }
+    return { images: [...new Set(urls)], sticker, video: !!item.querySelector("video") };
+  }
+
+  function labelOf(item) {
+    for (const el of [item, ...item.querySelectorAll("[aria-label]")]) {
+      const l = el.getAttribute && el.getAttribute("aria-label");
+      if (l && /^At\s/.test(l) && TIME_RE.test(l)) return norm(l);
+    }
+    return "";
+  }
+
+  function extractItem(item) {
+    const raw = norm(item.innerText);
+    const article = item.querySelector('[role="article"]');
+    const media = article ? mediaOf(item) : { images: [], sticker: "", video: false };
+    if (!raw && !media.images.length) return null; // empty placeholder
+
+    if (!article) {
+      const ts = parseDate(raw);
+      if (ts != null) return { kind: "divider", ts };
+      if (NOISE.test(raw)) return null;
+      if (raw.length < 200 && !raw.includes("\n")) return { kind: "system", text: raw };
+      return null;
+    }
+
+    // "At Monday 23:51, Nora Bell: text"
+    let ts = null, sender = "", text = "";
+    const label = labelOf(item);
+    if (label) {
+      const after = label.slice(3);
+      const tm = TIME_RE.exec(after);
+      const whenEnd = tm.index + tm[0].length;
+      ts = parseDate(after.slice(0, whenEnd));
+      const rest = after.slice(whenEnd).replace(/^\s*,\s*/, "");
+      const colon = rest.indexOf(": ");
+      if (colon >= 0) { sender = rest.slice(0, colon).trim(); text = rest.slice(colon + 2).trim(); }
+      else sender = rest.trim();
+    }
+    if (!sender) {
+      const h = item.querySelector("h4, h5, h6");
+      if (h) sender = norm(h.innerText).split("\n")[0].replace(/\s+(sent|replied to .*)$/i, "");
+    }
+
+    // reply quote: the line after the hidden "Original message"
+    const lines = raw.split("\n").map(norm).filter(Boolean);
+    let quote = "";
+    const oi = lines.findIndex((l) => /^original message:?$/i.test(l));
+    if (oi >= 0 && lines[oi + 1] && lines[oi + 1] !== text) quote = lines[oi + 1];
+
+    if (!text) {
+      // fallback: visible text blocks, minus headers and screen-reader lines
+      const header = item.querySelector("h4, h5, h6");
+      const skip = new Set([header ? norm(header.innerText) : "", quote].concat(header ? norm(header.innerText).split("\n") : []));
+      const blocks = [...article.querySelectorAll('[dir="auto"]')]
+        .filter((b) => !b.querySelector('[dir="auto"]'))
+        .map((b) => norm(textWithEmoji(b)))
+        .filter((l) => l && !skip.has(l) && !NOISE.test(l) && !/^enter,?\s*message sent/i.test(l) &&
+          !/^(you|.+) (sent|replied to)/i.test(l) && !(l.length < 40 && parseDate(l) != null)); // drop time headers like "15:28"
+      text = [...new Set(blocks)].join("\n");
+      if (/^(sent an? |shared )/i.test(text)) text = "";
+    }
+    if (!text && media.sticker) text = `[Sticker: ${media.sticker.replace(/,?\s*sticker$/i, "")}]`;
+    if (!text && !media.images.length && !media.video) return null;
+
+    const mine = /^you$/i.test(sender);
+    return {
+      kind: "message", sender: mine ? "You" : sender || st.title, mine, text, quote,
+      images: media.images, video: media.video, ts,
+    };
+  }
+
+  /* ---------------- scanning: stable IDs ---------------- */
+  // ID = hash(date+minute, sender, content) + a counter for identical
+  // messages in the same minute. The top-most minute on screen may be cut off
+  // (older items not rendered yet), so it's left for the next pass unless
+  // we're at the very start of the chat.
+  function scan(atStart = false) {
+    const sc = st.scroller;
+    const empty = { final: 0, known: 0, minTs: null, blank: 0 };
+    if (!sc) return empty;
+    const list = findList(sc);
+    if (!list) return empty;
+    const items = [...list.children];
+    let group = null, firstGroup = !atStart, lastTs = null;
+    const counts = new Map();
+    let prevId = null, final = 0, known = 0, knownBefore = 0, minTs = null, maxTs = null, fMin = null, fMax = null;
+    const before = st.knownAtStart || st.known;
+    const fresh = [], seen = [];
+    const box = sc.getBoundingClientRect();
+    let blank = 0; // rows on screen that Messenger hasn't filled in yet
+    for (const el of items) {
+      let it;
+      try { it = extractItem(el); } catch { it = null; }
+      if (!it) {
+        const r = el.getBoundingClientRect();
+        if (r.height > 40 && r.bottom > box.top && r.top < box.bottom && !norm(el.innerText) && !el.querySelector("img,video")) blank++;
+        continue;
+      }
+      if (it.kind === "divider") { lastTs = it.ts; continue; }
+      const ts = it.ts != null ? it.ts : lastTs;
+      if (ts == null && !atStart) continue; // no time known yet: wait for more to load
+      if (ts != null) { lastTs = ts; if (minTs == null || ts < minTs) minTs = ts; if (maxTs == null || ts > maxTs) maxTs = ts; }
+      const g = ts != null ? minuteKey(ts) : "start";
+      if (g !== group) {
+        if (group !== null) firstGroup = false;
+        group = g; counts.clear();
+      }
+      if (firstGroup) continue; // possibly cut off at the top: next pass
+      const content = [it.kind, it.kind === "message" ? (it.mine ? "me" : "them") : "", it.text || "", it.quote || "",
+        it.images && it.images.length ? "img" + it.images.length : "", it.video ? "vid" : ""].join("|");
+      const n = counts.get(content) || 0;
+      counts.set(content, n + 1);
+      const id = hash(g + "|" + content) + "-" + n;
+      final++;
+      if (ts != null) { if (fMin == null || ts < fMin) fMin = ts; if (fMax == null || ts > fMax) fMax = ts; }
+      seen.push(id);
+      if (before.has(id)) knownBefore++;
+      if (st.known.has(id)) { known++; prevId = id; continue; }
+      st.known.add(id);
+      fresh.push({
+        id, after: prevId, ts, exact: it.ts != null,
+        sender: it.kind === "system" ? "" : it.sender, mine: !!it.mine,
+        text: it.text || "", quote: it.quote || "", images: it.images || [],
+        video: !!it.video, system: it.kind === "system",
+      });
+      prevId = id;
+    }
+    if (st.running && st.phase === "down") { if (maxTs != null && (st.at == null || maxTs > st.at)) st.at = maxTs; }
+    else if (minTs != null && st.running && (st.at == null || minTs < st.at)) st.at = minTs;
+    for (const m of fresh) if (m.ts != null) {
+      if (st.oldestTs == null || m.ts < st.oldestTs) st.oldestTs = m.ts;
+      if (st.newestTs == null || m.ts > st.newestTs) st.newestTs = m.ts;
+    }
+    if (fresh.length) save(fresh, seen);
+    else if (seen.length > 1) send({ type: "save", chat: st.chat, msgs: [], seen }); // keeps same-minute order right
+    return { final, known, knownBefore, minTs, maxTs, fMin, fMax, blank };
+  }
+
+  async function blobToDataUrl(url) {
+    try {
+      const blob = await (await fetch(url)).blob();
+      return await new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => res(url); r.readAsDataURL(blob); });
+    } catch { return url; }
+  }
+
+  async function save(msgs, seen) {
+    for (const m of msgs) {
+      for (let i = 0; i < m.images.length; i++) {
+        if (/^blob:/.test(m.images[i])) m.images[i] = await blobToDataUrl(m.images[i]);
+      }
+    }
+    st.newThisRun += msgs.length;
+    st.saved += msgs.length;
+    send({ type: "save", chat: st.chat, title: st.title, url: location.href, msgs, seen });
+    panel();
+  }
+
+  /* ---------------- run ---------------- */
+  // You pick the direction: Go up or Go down, starting from where you are
+  // (e.g. a pinned message you jumped to). Every message it passes is
+  // checked; anything not saved yet is saved in its place. Messages already
+  // saved go by quickly.
+  //
+  // It remembers which stretches of the chat it has read from end to end
+  // ("checked stretches"). It only stops by itself when it knows the rest in
+  // that direction is already checked:
+  //  - Going up: once it reaches a checked stretch that goes all the way back
+  //    to the first message, or it reaches the first message itself.
+  //  - Going down: at the newest message (new messages can always come in,
+  //    so it always goes to the end).
+  const FAST_MS = CFG.fastMs || 120; // pace while everything on screen is already saved
+
+  function start(dir) {
+    if (st.running || !st.ready) return;
+    st.scroller = findScroller();
+    if (!st.scroller || !findList(st.scroller)) { st.note = "Open a conversation first."; panel(); return; }
+    const sc = st.scroller;
+    st.running = true;
+    st.knownAtStart = new Set(st.known);
+    st.gapsThisRun = 0;
+    st.newThisRun = 0;
+    st.topSince = 0;
+    st.bottomSince = 0;
+    st.lastSize = 0;
+    st.at = null;
+    st.note = "";
+    st.runSpan = null;
+    st.reachedStart = false;
+    if (dir === "first") { st.phase = "up"; sc.scrollTop = sc.scrollHeight; } // first save: from the newest message up
+    else st.phase = dir;
+    schedule(400);
+    send({ type: "log", chat: st.chat, running: true, text: st.phase === "up" ? "Started saving, going up." : "Started saving, going down." });
+    panel();
+  }
+
+  function schedule(ms) {
+    clearTimeout(st.pacer);
+    st.pacer = setTimeout(() => {
+      try { tick(); } catch (e) { send({ type: "log", chat: st.chat, text: "Problem: " + (e && e.stack || e) }); stop("Something went wrong, so it stopped. Click again to continue."); }
+    }, ms);
+  }
+
+  // The stretch read without a break during this run.
+  function growSpan(r) {
+    if (r.fMin == null) return;
+    if (!st.runSpan) st.runSpan = { from: r.fMin, to: r.fMax };
+    else { st.runSpan.from = Math.min(st.runSpan.from, r.fMin); st.runSpan.to = Math.max(st.runSpan.to, r.fMax); }
+  }
+  function flushSpan(start) {
+    if (st.runSpan || start) send({ type: "span", chat: st.chat, from: st.runSpan ? st.runSpan.from : null, to: st.runSpan ? st.runSpan.to : null, start: !!start });
+    st.runSpan = null;
+  }
+  // Is everything older than `ts` already checked, back to the first message?
+  function checkedBackToStart(ts) {
+    if (ts == null) return false;
+    return (st.spans || []).some((x) => x.from == null && x.to >= ts);
+  }
+
+  function stop(note) {
+    clearTimeout(st.pacer);
+    st.pacer = null;
+    st.running = false;
+    flushSpan(st.reachedStart);
+    st.phase = null;
+    st.knownAtStart = null;
+    if (st.gapsThisRun) note += ` (${st.gapsThisRun} of them were missing in between and were put back in place.)`;
+    st.note = note;
+    const where = st.at != null ? ` Reached ${fmtWhen(st.at)}.` : "";
+    send({ type: "log", chat: st.chat, running: false, text: `${note}${where} (${st.newThisRun} new, ${st.saved} saved in total)` });
+    panel();
+  }
+
+  // Messenger shows a spinner at the top while it fetches older messages.
+  function loadingAtTop(sc) {
+    const box = sc.getBoundingClientRect();
+    for (const el of sc.querySelectorAll('[role="progressbar"], [aria-busy="true"], [data-visualcompletion="loading-state"]')) {
+      const r = el.getBoundingClientRect();
+      if (r.height > 0 && r.bottom >= box.top - 50 && r.top <= box.top + box.height / 2) return true;
+    }
+    return false;
+  }
+
+  function progress() {
+    if (Date.now() - st.lastProgress > 5000 && st.at != null) {
+      st.lastProgress = Date.now();
+      send({ type: "progress", chat: st.chat, at: st.at, saved: st.saved, fresh: st.newThisRun });
+      flushSpanKeep();
+    }
+  }
+  // save the checked stretch so far without ending it (in case Chrome closes)
+  function flushSpanKeep() {
+    if (st.runSpan) send({ type: "span", chat: st.chat, from: st.runSpan.from, to: st.runSpan.to, start: false });
+  }
+
+  function tick() {
+    if (!st.running) return;
+    if (chatKeyFromUrl() !== st.chat) return stop("You switched chats, so it stopped.");
+    if (!st.scroller || !st.scroller.isConnected) st.scroller = findScroller();
+    const sc = st.scroller;
+    if (!sc) return stop("Lost the message list.");
+    const r = scan();
+    growSpan(r);
+    progress();
+    if (st.phase === "down") return tickDown(sc, r);
+
+    // Going up never stops just because messages are already saved: it keeps
+    // going until the first message of the chat, or until you click Stop.
+    const allKnown = r.final > 0 && r.known === r.final;
+    const size = sc.scrollHeight;
+    // Part of the screen not drawn yet: give it a moment so nothing is skipped.
+    if (r.blank && st.waitedAt !== sc.scrollTop) {
+      st.waitedAt = sc.scrollTop;
+      return schedule(PACE_MS);
+    }
+    if (sc.scrollTop > 2) {
+      if (r.blank) flushSpan(); // moving on past something not drawn: don't count it as checked
+      sc.scrollTop = Math.max(0, sc.scrollTop - sc.clientHeight * 0.8);
+      st.topSince = 0;
+      st.lastSize = size;
+      panel();
+      // Messages we already have go by quickly; slow down when there's new ones.
+      return schedule(allKnown ? FAST_MS : PACE_MS);
+    }
+    // At the top of what's loaded: wait for Messenger to load older messages.
+    // Only after a long quiet time (and no spinner) is it the first message.
+    if (size !== st.lastSize || !st.topSince || loadingAtTop(sc)) st.topSince = Date.now();
+    else if (Date.now() - st.topSince >= TOP_WAIT_MS) {
+      const first = scan(true); // very top of the chat: the first minute is complete too
+      growSpan(first);
+      st.complete = true;
+      st.reachedStart = true;
+      send({ type: "complete", chat: st.chat });
+      return stop(st.newThisRun ? `Reached the first message — saved ${st.newThisRun} new messages.` : "Reached the first message — nothing new.");
+    }
+    // Nudge so Messenger's loader fires (move down a bit, then back up). Only
+    // go back to the top if nothing loaded meanwhile — otherwise we'd jump
+    // past the messages that just came in.
+    const nudge = Math.min(300, Math.round(sc.clientHeight / 3));
+    sc.scrollTop = nudge;
+    setTimeout(() => { if (st.running && sc.scrollHeight === size && sc.scrollTop <= nudge + 2) sc.scrollTop = 0; }, 200);
+    st.lastSize = size;
+    panel();
+    schedule(PACE_MS);
+  }
+
+  function tickDown(sc, r) {
+    const size = sc.scrollHeight;
+    if (r.blank && st.waitedAt !== sc.scrollTop) { st.waitedAt = sc.scrollTop; return schedule(PACE_MS); }
+    const atBottom = sc.scrollTop + sc.clientHeight >= size - 2;
+    if (!atBottom) {
+      if (r.blank) flushSpan();
+      sc.scrollTop = Math.min(size, sc.scrollTop + sc.clientHeight * 0.8);
+      st.bottomSince = 0;
+      st.lastSize = size;
+      panel();
+      return schedule(r.final > 0 && r.known === r.final ? FAST_MS : PACE_MS);
+    }
+    const done = () => stop(st.newThisRun ? `Reached the newest message — saved ${st.newThisRun} new messages.` : "Reached the newest message — nothing new.");
+    // At the bottom of what's loaded. If it shows the newest saved message
+    // (or newer), this is the end of the chat.
+    if (st.newestTs == null || (r.maxTs != null && r.maxTs >= st.newestTs)) return done();
+    // Otherwise Messenger still has newer messages to load (after jumping to
+    // a pinned message, it only loads the part around it).
+    if (size !== st.lastSize || !st.bottomSince) st.bottomSince = Date.now();
+    else if (Date.now() - st.bottomSince >= BOTTOM_WAIT_MS) return done();
+    const nudge = Math.min(300, Math.round(sc.clientHeight / 3));
+    sc.scrollTop = size - sc.clientHeight - nudge;
+    setTimeout(() => { if (st.running && sc.scrollHeight === size) sc.scrollTop = sc.scrollHeight; }, 200);
+    st.lastSize = size;
+    panel();
+    schedule(PACE_MS);
+  }
+
+  // While a chat that's already in the archive is open, keep saving anything
+  // new that shows up on screen (new messages, or history you scroll through).
+  setInterval(() => {
+    if (st.running || !st.ready || st.saved === 0) return;
+    st.scroller = st.scroller && st.scroller.isConnected ? st.scroller : findScroller();
+    if (st.scroller) scan();
+  }, 2000);
+
+  /* ---------------- chat switching ---------------- */
+  setInterval(() => {
+    const key = chatKeyFromUrl();
+    if (key === st.chat) return;
+    if (st.running) stop("You switched chats, so it stopped.");
+    st.chat = key; st.ready = false; st.known = new Set(); st.saved = 0; st.complete = false; st.syncedTs = null; st.spans = [];
+    st.note = ""; st.scroller = null; st.at = null;
+    if (key) {
+      // the header can take a moment to show the name
+      setTimeout(() => { st.title = threadTitle(); send({ type: "hello", chat: key, title: st.title, url: location.href }); }, 800);
+      setTimeout(() => { const pics = st.chat === key ? findPics(key) : []; if (pics.length) send({ type: "pics", chat: key, pics }); }, 4000);
+    }
+    panel();
+  }, 1000);
+
+  // Replies from the program
+  function receive(m) {
+    if (m.type === "chatInfo" && m.chat === st.chat) {
+      st.known = new Set(m.known || []);
+      st.complete = !!m.complete;
+      st.syncedTs = m.syncedTs ?? null;
+      st.oldestTs = m.oldestTs ?? null;
+      st.newestTs = m.newestTs ?? null;
+      st.spans = m.spans || [];
+      st.saved = m.count || 0;
+      st.ready = true;
+      panel();
+    } else if (m.type === "saveInfo" && m.chat === st.chat) {
+      // the program saw that some went in between already-saved messages
+      if (m.gaps && st.running) { st.gapsThisRun = (st.gapsThisRun || 0) + m.gaps; panel(); }
+    } else if (m.type === "syncInfo" && m.chat === st.chat) {
+      st.complete = !!m.complete;
+    } else if (m.type === "spanInfo" && m.chat === st.chat) {
+      st.spans = m.spans || [];
+    }
+  }
+
+  /* ---------------- on-page panel ---------------- */
+  const css = `
+  .cs-panel{position:fixed;right:18px;bottom:18px;z-index:2147483646;display:flex;align-items:center;gap:8px;max-width:520px;
+    background:rgba(24,25,26,.94);color:#e4e6eb;font:600 12.5px/1.35 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+    padding:10px 12px 10px 14px;border-radius:14px;box-shadow:0 6px 20px rgba(0,0,0,.35)}
+  .cs-panel[hidden]{display:none}
+  .cs-dot{width:8px;height:8px;border-radius:50%;background:#8a8d91;flex:none}
+  .cs-dot.on{background:#31a24c;box-shadow:0 0 0 3px rgba(49,162,76,.25)}
+  .cs-text{flex:1}
+  .cs-text small{display:block;font-weight:400;color:#b0b3b8}
+  .cs-btn{border:0;border-radius:999px;padding:7px 12px;cursor:pointer;font:600 12px/1 system-ui,sans-serif;background:#0866ff;color:#fff;white-space:nowrap}
+  .cs-btn.alt{background:#3a3b3c;color:#e4e6eb}`;
+  const panelEl = document.createElement("div");
+  panelEl.className = "cs-panel";
+  panelEl.hidden = true;
+  function mount() {
+    if (!document.body || !document.head) return setTimeout(mount, 200);
+    const style = document.createElement("style");
+    style.textContent = css;
+    document.head.appendChild(style);
+    document.body.appendChild(panelEl);
+    panel();
+  }
+  mount();
+
+  const fmt = (n) => n.toLocaleString();
+  function button(label, onclick, alt) {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "cs-btn" + (alt ? " alt" : ""); b.textContent = label; b.onclick = onclick;
+    return b;
+  }
+  // In the Keepbird app the buttons are in the app's own bar, so this page
+  // only reports what it's doing.
+  var told = "", toldAt = 0, telling = null; // var: panel() is first called above this line
+  function tell() {
+    clearTimeout(telling); telling = null;
+    const m = { type: "state", chat: st.chat, title: st.title, ready: st.ready, running: st.running, phase: st.phase, at: st.at, fresh: st.newThisRun, gaps: st.gapsThisRun || 0,
+      saved: st.saved, complete: st.complete, note: st.note, login: !!document.querySelector('input[type="password"]') };
+    const s = JSON.stringify(m);
+    if (s === told && Date.now() - toldAt < 4000) return;
+    told = s; toldAt = Date.now(); send(m);
+  }
+  if (CFG.app) {
+    setInterval(tell, 1000);
+    window.__chatSaverRun = (what) => (what === "again" ? (st.chat = null, st.ready = false, st.saved = 0) : what === "stop" ? st.running && stop("Stopped. Run again any time to continue.") : start(what));
+  }
+  // The person's picture, from the chat list (two for a group).
+  function findPics(key) {
+    for (const a of document.querySelectorAll('a[href*="/t/"]')) {
+      if ((/\/t\/([^/?#]+)/.exec(a.getAttribute("href")) || [])[1] !== key) continue;
+      const pics = [...a.querySelectorAll("img, image")].filter((e) => e.getBoundingClientRect().width >= 28)
+        .map((e) => e.getAttribute("src") || e.getAttribute("href") || e.getAttribute("xlink:href") || "").filter((u) => /^https:/.test(u)).slice(0, 2);
+      if (pics.length) return pics;
+    }
+    return [];
+  }
+
+  function panel() {
+    if (CFG.app) { if (!telling) telling = setTimeout(tell, 250); return; }
+    panelEl.hidden = !st.chat || st.hidden;
+    if (panelEl.hidden) return;
+    const dot = document.createElement("span");
+    dot.className = "cs-dot" + (st.running ? " on" : "");
+    const txt = document.createElement("div");
+    txt.className = "cs-text";
+    const small = document.createElement("small");
+    const parts = [dot, txt];
+    if (!st.ready) {
+      txt.textContent = "Keepbird";
+      small.textContent = "Connecting…";
+    } else if (st.running) {
+      txt.textContent = `Saving… ${fmt(st.newThisRun)} new` + (st.gapsThisRun ? ` (${fmt(st.gapsThisRun)} filled in)` : "");
+      small.textContent = ({ up: "Going up ↑ · ", down: "Going down ↓ · " }[st.phase] || "") +
+        (st.at != null ? `Now at ${fmtWhen(st.at)} · ` : "") + `${fmt(st.saved)} saved in total`;
+      if (st.saved) parts.push(button("View", () => send({ type: "openViewer", chat: st.chat }), true));
+      parts.push(button("Stop", () => stop("Stopped. Run again any time to continue."), true));
+    } else {
+      txt.textContent = st.saved ? `${fmt(st.saved)} messages saved` : "Keepbird";
+      small.textContent = st.note || (st.saved
+        ? "Saves while it scrolls from where you are. Keeps going until the first or newest message, or until you click Stop."
+        : "Saves this whole chat to your computer.");
+      if (!st.saved) parts.push(button("Save this chat", () => start("first")));
+      else {
+        parts.push(button("↑ Go up", () => start("up")));
+        parts.push(button("↓ Go down", () => start("down")));
+        parts.push(button("View", () => send({ type: "openViewer", chat: st.chat }), true));
+      }
+    }
+    txt.appendChild(small);
+    panelEl.replaceChildren(...parts);
+  }
+
+  // for the self-test
+  window.__chatSaverDebug = { parseDate, extractItem, findList, findScroller };
+})();
