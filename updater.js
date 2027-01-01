@@ -2,11 +2,11 @@
  * Keeps the app up to date by itself (the same file is in Keepbird and Tickbird).
  * Looks at updates.json on GitHub, downloads a newer setup file in the background,
  * checks it, and runs it when nobody is using the app. The list is signed with a key
- * that only the maker has (publish/update-key.pem): anything else is ignored.
+ * that only the maker has: anything else is ignored.
  */
 "use strict";
 const fs = require("fs"), path = require("path"), crypto = require("crypto"), { spawn } = require("child_process");
-const REPO = "yohannzapata/keepbird-tickbird";
+const REPO = "yohannzapata/keepbird";
 const PUBLIC_KEY = "MCowBQYDK2VwAyEA1nTLPI/IGisLSwI+uzXJfSeKR38H8Xh6aXHNzvIRmuY=";
 const newer = (a, b) => { const x = String(a).split(".").map(Number), y = String(b).split(".").map(Number); for (let i = 0; i < 4; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); return false; };
 
