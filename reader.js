@@ -291,7 +291,7 @@
     return {
       kind: "message", sender: mine ? "You" : sender || st.title, mine, text, quote, to,
       // replying to a photo: the small first picture is the photo it answers
-      qi: to && !quote && media.images.length > (text && !/^(one|\d+) .{1,40} attached\.?$/i.test(text) ? 0 : 1) ? 1 : 0,
+      qi: to && !quote && media.images.length > (text && !/^(one|\d+) .{1,40} attached(\.?$|, )/i.test(text) ? 0 : 1) ? 1 : 0,
       images: media.images, video: media.video, ts,
     };
   }

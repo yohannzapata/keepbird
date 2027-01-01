@@ -592,7 +592,10 @@ function inside(base, rel) {
 
 // Messenger's hidden description of a message without words, e.g. "One image attached".
 const LABEL = /^(?:one|\d+) (.{1,40}?)s? attached\.?$/i;
-const kindOf = (t) => { const m = LABEL.exec(t || ""); return m ? (/image|photo/i.test(m[1]) ? "Photo" : /sticker/i.test(m[1]) ? "Sticker" : /video/i.test(m[1]) ? "Video" : /audio|voice/i.test(m[1]) ? "Voice message" : "Attachment") : ""; };
+// "One sticker attached, Happy cat" and "One file attached, notes.pdf" also say what it is.
+const NAMED = /^(?:one|\d+) (image|photo|sticker|video|file|audio file|voice message)s? attached, (.+)$/is;
+const labelOf = (t) => LABEL.exec(t || "") || NAMED.exec(t || ""), detailOf = (t) => (NAMED.exec(t || "") || [])[2] || "";
+const kindOf = (t) => { const m = labelOf(t), w = m && m[1]; return !m ? "" : /^file$/i.test(w) ? "File" : /image|photo/i.test(w) ? "Photo" : /sticker/i.test(w) ? "Sticker" : /video/i.test(w) ? "Video" : /audio|voice/i.test(w) ? "Voice message" : "Attachment"; };
 // What's shown: the saved messages, without that description, with replies linked
 // to what they answer, and without the copies that were saved while a picture was
 // still loading. The saved file itself stays as it is.
@@ -600,22 +603,27 @@ function present(key, messages) {
   const rec = store.files.get(key);
   const print = (u) => { const n = rec && rec.photos.get(String(u).split("/").pop()), e = n && rec.z.list.get(n); return e ? e.crc + "-" + e.size : u; };
   const hide = new Set(), groups = new Map(), last = new Map(), out = [];
-  for (const m of messages) if (!m.system && m.ts != null && (m.images.length || LABEL.test(m.text))) { const k = m.ts + "|" + m.sender; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(m); }
+  for (const m of messages) if (!m.system && m.ts != null && (m.images.length || labelOf(m.text))) { const k = m.ts + "|" + m.sender; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(m); }
   for (const g of groups.values()) if (g.length > 1) {
-    const all = (m) => m.images.map(print).join(), left = g.filter((m) => m.images.length && (!m.text || LABEL.test(m.text))), rank = (m) => (m.quote || m.to ? 2 : 0) + (m.text ? 1 : 0);
+    const all = (m) => m.images.map(print).join(), left = g.filter((m) => m.images.length && (!m.text || labelOf(m.text))), rank = (m) => (m.quote || m.to ? 2 : 0) + (m.text ? 1 : 0);
     // the fullest copy stays: a reply, then one with the description, then a bare picture
     const by = new Map(); for (const m of left) { const k = all(m); if (!by.has(k)) by.set(k, []); by.get(k).push(m); }
     for (const same of by.values()) { const kinds = [0, 1, 2, 3].map((r) => same.filter((m) => rank(m) === r)), most = Math.max(...kinds.map((x) => x.length)); const keep = new Set(kinds.reverse().flat().slice(0, most)); for (const m of same) if (!keep.has(m)) hide.add(m); }
     let pics = left.filter((m) => !hide.has(m)).length;
     for (const m of g) if (!m.images.length && !m.video && /Photo|Sticker|Attachment|Video/.test(kindOf(m.text)) && pics > 0) { hide.add(m); pics--; }
   }
+  // a picture saved without a description is what it was called another time
+  const seen = new Map(); for (const m of messages) if (!m.system) { const k = kindOf(m.text); if (k) for (const u of m.images) seen.set(print(u), k); }
   for (const m of messages) {
     if (hide.has(m)) continue;
-    const kind = m.system ? "" : kindOf(m.text), pics = m.images.map((u) => (/^media\//.test(u) ? "/" + u : u)), text = kind ? "" : m.text;
+    const kind = m.system ? "" : kindOf(m.text), detail = kind ? detailOf(m.text) : "", pics = m.images.map((u) => (/^media\//.test(u) ? "/" + u : u)), gif = m.images.some((u) => /\.gif$/i.test(u)) || /\bgif\b/i.test(detail),
+      text = !kind ? m.text : kind === "Photo" && !gif ? detail : ""; // a photo can come with words
     // older saves don't say so, but words together with one picture are an answer to that picture
-    const qi = m.qi ?? (!m.system && !m.quote && text && pics.length === 1 && !/https?:\/\/|www\./i.test(text) ? 1 : 0), from = m.quote && last.get(m.quote);
+    const qi = kind && pics.length < 2 ? 0 : m.qi ?? (!m.system && !m.quote && text && pics.length === 1 && !/https?:\/\/|www\./i.test(text) ? 1 : 0), from = m.quote && last.get(m.quote);
     const r = { uid: m.id || "m" + out.length, sender: m.sender, mine: m.mine, text, quote: m.quote, images: pics.slice(qi), video: m.video || (kind === "Video" && !pics.length), poster: "", system: m.system, ts: m.ts, exact: m.exact };
-    if (kind && !pics.length && !r.video) r.text = kind + " (not saved)";
+    if (kind && !pics.length && !r.video) r.text = [text, (kind === "File" && detail ? detail : gif ? "GIF" : kind) + " (not saved)"].filter(Boolean).join("\n");
+    if (r.images.length) { const k = kind || seen.get(print(m.images[qi])); r.kind = k === "Sticker" ? k : gif ? "GIF" : k || (/\.webp$/i.test(r.images[0]) ? "Sticker" : "Photo"); }
+    else if (kind === "File" || kind === "Voice message") { r.kind = kind; r.file = detail; }
     if (!m.system && (m.quote || m.to || qi)) r.reply = { to: m.to || (from ? from.sender : ""), uid: from ? from.uid : "", image: qi ? pics[0] : "", file: /^attachment$/i.test(m.quote || "") };
     out.push(r);
     if (text && !m.system) { const s = { sender: m.sender, uid: r.uid }; last.set(text, s); const line = text.split("\n")[0].trim(); if (line !== text) last.set(line, s); }
