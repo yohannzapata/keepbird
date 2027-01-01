@@ -1,4 +1,4 @@
 {
- "payload": "{\"apps\":{\"keepbird\":{\"version\":\"2.6\",\"url\":\"https://github.com/yohannzapata/keepbird/releases/download/v2.6/Keepbird-Setup.exe\",\"size\":36502528,\"sha256\":\"4e05157e2eacbdf15153009ddcfc4d3fb6df03c46839dee5647ac7243b0f4d2e\",\"notes\":\"Photos, videos, files and links of a chat in one place\"}}}",
- "sig": "B11Nrwca49sh5XpoDxDOA4Sxk9gs7djJX7e3r57pTt6SWI/y2iD0gDF1N1vfd6QsQ57BYihF/usSehom5+MnDQ=="
+ "payload": "{\"apps\":{\"keepbird\":{\"version\":\"2.7\",\"url\":\"https://github.com/yohannzapata/keepbird/releases/download/v2.7/Keepbird-Setup.exe\",\"size\":36502528,\"sha256\":\"2051d4422bc31ab1c29ff5be39dfa67fd00988baccc029150310ab07e3bb6d80\",\"notes\":\"The person's picture shows again in chats where Meta AI was used\"}}}",
+ "sig": "t5YnrKfAqlVTcHnoxd2FGAd08u9DxmR49gw8mjRBioKt+LVfU+gVbJiVOtnp1qXWkRcCyR9yu5/QtGiwAQzOAQ=="
 }
