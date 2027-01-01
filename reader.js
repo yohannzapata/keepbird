@@ -48,6 +48,7 @@
     running: false, pacer: null, topSince: 0, lastSize: 0,
     newThisRun: 0, note: "", scroller: null, hidden: false,
     at: null, lastProgress: 0,
+    settled: false, switchedAt: 0, logName: "", shown: null, shownFor: null, oldLabels: null, oldName: "", last: null,
   };
 
   /* ---------------- helpers ---------------- */
@@ -74,6 +75,32 @@
     const m = /\/t\/([^/?#]+)/.exec(location.pathname);
     return m ? m[1] : null;
   }
+
+  // Messenger switches chats without loading a new page: the address and the
+  // messages change a moment apart. Nothing may be read in between, or one
+  // chat's messages end up in the other.
+  const logName = () => { const log = document.querySelector('[role="main"] [role="log"]'); return log ? log.getAttribute("aria-label") || "" : ""; };
+  const onScreen = () => [...document.querySelectorAll('[role="main"] [role="log"] [aria-label^="At "]')].map((e) => e.getAttribute("aria-label"));
+  // Does the open chat have the name that the chat list shows for this address? null: can't tell.
+  function nameFits(key) {
+    const name = (/conversation (?:with|titled) (.+)$/i.exec(logName()) || [])[1];
+    const rows = [...document.querySelectorAll('a[href*="/t/"]')].filter((a) => (/\/t\/([^/?#]+)/.exec(a.getAttribute("href")) || [])[1] === key);
+    const words = rows.map((a) => norm(a.textContent + " " + (a.getAttribute("aria-label") || ""))).filter(Boolean);
+    return name && words.length ? words.some((w) => w.includes(norm(name))) : null;
+  }
+  // Are the messages on screen from the chat in the address, and not left over from the one before?
+  function arrived() {
+    const now = onScreen(), old = st.oldLabels, waited = Date.now() - st.switchedAt;
+    if (waited < 800) return false;
+    const fits = nameFits(st.chat);
+    if (fits === false && waited < 10000) return false;
+    if (fits === null && waited < 3000) return false;
+    if (!now.length) return waited > 3000; // an empty chat
+    const same = old ? now.filter((l) => old.has(l)).length : 0;
+    // the same words sent to two people in the same minute look alike: then the name has to differ
+    return !same || (waited > 8000 && logName() !== st.oldName);
+  }
+  const here = () => st.settled && !!st.chat && chatKeyFromUrl() === st.chat && logName() === st.logName;
 
   function threadTitle() {
     const log = document.querySelector('[role="main"] [role="log"]');
@@ -277,7 +304,7 @@
   function scan(atStart = false) {
     const sc = st.scroller;
     const empty = { final: 0, known: 0, minTs: null, blank: 0 };
-    if (!sc) return empty;
+    if (!sc || !here()) return empty;
     const list = findList(sc);
     if (!list) return empty;
     const items = [...list.children];
@@ -347,14 +374,14 @@
   }
 
   async function save(msgs, seen) {
+    const chat = st.chat, title = st.title, url = location.href; // reading photos takes a moment, and the chat may change meanwhile
     for (const m of msgs) {
       for (let i = 0; i < m.images.length; i++) {
         if (/^blob:/.test(m.images[i])) m.images[i] = await blobToDataUrl(m.images[i]);
       }
     }
-    st.newThisRun += msgs.length;
-    st.saved += msgs.length;
-    send({ type: "save", chat: st.chat, title: st.title, url: location.href, msgs, seen });
+    if (chat === st.chat) { st.newThisRun += msgs.length; st.saved += msgs.length; }
+    send({ type: "save", chat, title, url, msgs, seen });
     panel();
   }
 
@@ -458,6 +485,7 @@
   function tick() {
     if (!st.running) return;
     if (chatKeyFromUrl() !== st.chat) return stop("You switched chats, so it stopped.");
+    if (!here()) return schedule(300); // the messages are just changing
     if (!st.scroller || !st.scroller.isConnected) st.scroller = findScroller();
     const sc = st.scroller;
     if (!sc) return stop("Lost the message list.");
@@ -538,6 +566,9 @@
   // new that shows up on screen (new messages, or history you scroll through).
   setInterval(() => {
     if (st.running || !st.ready || st.saved === 0) return;
+    const now = here() ? onScreen() : [], last = st.last;
+    st.last = new Set(now);
+    if (!last || !now.some((l) => last.has(l))) return; // only what stays on screen, never a chat that is just opening
     st.scroller = st.scroller && st.scroller.isConnected ? st.scroller : findScroller();
     if (st.scroller) scan();
   }, 2000);
@@ -545,17 +576,31 @@
   /* ---------------- chat switching ---------------- */
   setInterval(() => {
     const key = chatKeyFromUrl();
-    if (key === st.chat) return;
+    if (key === st.chat) {
+      if (!key) return;
+      if (!st.settled) {
+        if (!arrived()) return;
+        st.settled = true; st.oldLabels = null; st.logName = logName(); st.offSince = 0;
+        st.title = threadTitle();
+        send({ type: "hello", chat: key, title: st.title, url: location.href });
+        setTimeout(() => { const pics = here() && st.chat === key ? findPics(key) : []; if (pics.length) send({ type: "pics", chat: key, pics }); }, 3000);
+      }
+      if (here()) { st.offSince = 0; st.shown = new Set(onScreen()); st.shownFor = key; }
+      else if (!st.offSince) st.offSince = Date.now();
+      else if (Date.now() - st.offSince > 4000) {
+        st.offSince = 0;
+        if (onScreen().some((l) => st.shown && st.shown.has(l))) { st.logName = logName(); st.title = threadTitle(); } // same messages: it was renamed
+        else { st.settled = false; st.switchedAt = Date.now(); st.ready = false; } // look again from the start
+      }
+      return;
+    }
     if (st.running) stop("You switched chats, so it stopped.");
     st.chat = key; st.ready = false; st.known = new Set(); st.saved = 0; st.complete = false; st.syncedTs = null; st.spans = [];
-    st.note = ""; st.scroller = null; st.at = null;
-    if (key) {
-      // the header can take a moment to show the name
-      setTimeout(() => { st.title = threadTitle(); send({ type: "hello", chat: key, title: st.title, url: location.href }); }, 800);
-      setTimeout(() => { const pics = st.chat === key ? findPics(key) : []; if (pics.length) send({ type: "pics", chat: key, pics }); }, 4000);
-    }
+    st.note = ""; st.scroller = null; st.at = null; st.title = "";
+    st.oldLabels = st.shownFor && st.shownFor !== key ? st.shown : null; st.oldName = st.logName;
+    st.settled = false; st.switchedAt = Date.now(); st.last = null; st.told = null;
     panel();
-  }, 1000);
+  }, 500);
 
   // Replies from the program
   function receive(m) {
