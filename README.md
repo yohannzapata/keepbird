@@ -6,7 +6,7 @@
 
 Saves your Messenger chats to your PC, so you can read, search and export them.
 
-[**Download for Windows**](https://github.com/yohannzapata/keepbird/releases/download/v2.4/Keepbird-Setup.exe) · [All versions](https://github.com/yohannzapata/keepbird/releases)
+[**Download for Windows**](https://github.com/yohannzapata/keepbird/releases/download/v2.5/Keepbird-Setup.exe) · [All versions](https://github.com/yohannzapata/keepbird/releases)
 
 </div>
 
