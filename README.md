@@ -14,8 +14,11 @@ Saves your Messenger chats to your PC, so you can read, search and export them.
 
 - **Saves a whole chat**, up to the first message, with its photos, GIFs, stickers and replies. Run it again later and it only adds what's new.
 - **Reads like Messenger.** Search it, jump to a date, or click a reply to see the message it answers.
+- **Photos, videos, files and links** of a chat in one place. Click a photo to see it large, or go to where it was sent.
 - **One file per chat.** Move the file somewhere else to take the chat out of Keepbird, and put it back to bring it in again.
 - **Exports** to PDF, HTML, images, TXT, CSV or JSON.
+
+![The photos of a chat, next to the chat](docs/keepbird-media.jpg)
 
 ![Splitting an export by month](docs/keepbird-export.jpg)
 
@@ -51,6 +54,7 @@ Keepbird looks for a new version when it starts and every 6 hours, or when you c
 ## Good to know
 
 - Messenger shows times only to the minute, so that's what gets saved.
+- Photos, GIFs and stickers are saved. Videos, voice messages and attached files aren't: Keepbird lists them and shows where they were sent, and you open them in Messenger.
 - Edited or unsent messages keep the version that was saved first.
 - Save only chats you're part of, and be careful with what others wrote to you.
 - It reads Messenger's web page. If Meta changes it, Keepbird may need an update.
