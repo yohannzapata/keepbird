@@ -239,6 +239,12 @@
     const oi = lines.findIndex((l) => /^original message:?$/i.test(l));
     if (oi >= 0 && lines[oi + 1] && lines[oi + 1] !== text) quote = lines[oi + 1];
 
+    // "Ana replied to Ben": who it answers
+    const top = item.querySelector("h4, h5, h6");
+    const told = (top ? norm(top.innerText).split("\n").map(norm) : []).concat(oi > 0 ? lines.slice(0, oi) : [])
+      .map((l) => /^.{1,80}? replied to (.{1,80}?)(?:\s*·.*)?$/i.exec(l)).find(Boolean);
+    const to = told ? told[1].trim() : "";
+
     if (!text) {
       // fallback: visible text blocks, minus headers and screen-reader lines
       const header = item.querySelector("h4, h5, h6");
@@ -256,7 +262,9 @@
 
     const mine = /^you$/i.test(sender);
     return {
-      kind: "message", sender: mine ? "You" : sender || st.title, mine, text, quote,
+      kind: "message", sender: mine ? "You" : sender || st.title, mine, text, quote, to,
+      // replying to a photo: the small first picture is the photo it answers
+      qi: to && !quote && media.images.length > (text && !/^(one|\d+) .{1,40} attached\.?$/i.test(text) ? 0 : 1) ? 1 : 0,
       images: media.images, video: media.video, ts,
     };
   }
@@ -277,7 +285,7 @@
     const counts = new Map();
     let prevId = null, final = 0, known = 0, knownBefore = 0, minTs = null, maxTs = null, fMin = null, fMax = null;
     const before = st.knownAtStart || st.known;
-    const fresh = [], seen = [];
+    const fresh = [], seen = [], fix = [], told = st.told || (st.told = new Set());
     const box = sc.getBoundingClientRect();
     let blank = 0; // rows on screen that Messenger hasn't filled in yet
     for (const el of items) {
@@ -307,13 +315,15 @@
       if (ts != null) { if (fMin == null || ts < fMin) fMin = ts; if (fMax == null || ts > fMax) fMax = ts; }
       seen.push(id);
       if (before.has(id)) knownBefore++;
+      // saved by an older Keepbird, which didn't note who a reply is for
+      if (it.to && !told.has(id)) { told.add(id); if (st.known.has(id)) fix.push({ id, to: it.to, qi: it.qi }); }
       if (st.known.has(id)) { known++; prevId = id; continue; }
       st.known.add(id);
       fresh.push({
         id, after: prevId, ts, exact: it.ts != null,
         sender: it.kind === "system" ? "" : it.sender, mine: !!it.mine,
         text: it.text || "", quote: it.quote || "", images: it.images || [],
-        video: !!it.video, system: it.kind === "system",
+        video: !!it.video, system: it.kind === "system", to: it.to || "", qi: it.qi || 0,
       });
       prevId = id;
     }
@@ -323,6 +333,7 @@
       if (st.oldestTs == null || m.ts < st.oldestTs) st.oldestTs = m.ts;
       if (st.newestTs == null || m.ts > st.newestTs) st.newestTs = m.ts;
     }
+    if (fix.length) send({ type: "fix", chat: st.chat, msgs: fix });
     if (fresh.length) save(fresh, seen);
     else if (seen.length > 1) send({ type: "save", chat: st.chat, msgs: [], seen }); // keeps same-minute order right
     return { final, known, knownBefore, minTs, maxTs, fMin, fMax, blank };
