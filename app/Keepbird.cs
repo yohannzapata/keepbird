@@ -163,6 +163,7 @@ static class App {
         c.NavigationStarting += delegate(object s, CoreWebView2NavigationStartingEventArgs e) { if (!Facebook(e.Uri)) { e.Cancel = true; if (e.IsUserInitiated) Outside(e.Uri); } };
         c.NewWindowRequested += delegate(object s, CoreWebView2NewWindowRequestedEventArgs e) { e.Handled = true; if (Facebook(e.Uri) && !e.Uri.Contains("://l.")) c.Navigate(e.Uri); else if (e.IsUserInitiated) Outside(e.Uri); };
         c.ProcessFailed += delegate { var old = mess; mess = null; if (old != null) { Controls.Remove(old); old.Dispose(); } if (wantMess) OpenMessenger(); };
+        using (var r = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("signin"))) await c.AddScriptToExecuteOnDocumentCreatedAsync(r.ReadToEnd());
         c.Navigate(messengerUrl); Arrange();
       } catch (Exception) { var old = mess; mess = null; if (old != null) { Controls.Remove(old); old.Dispose(); } Fail("Messenger couldn't open inside Keepbird. Turn Keepbird off from its icon by the clock and open it again."); }
     }

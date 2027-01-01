@@ -11,7 +11,7 @@ if not exist "%T%" mkdir "%T%"
 set "OPT=/nologo /codepage:65001 /target:winexe /optimize "/win32icon:%A%app.ico""
 for /f "delims=" %%N in ('where node.exe') do if not defined NODE set "NODE=%%N"
 if not defined NODE echo Node.js not found& exit /b 1
-"%CSC%" %OPT% /r:System.Web.Extensions.dll "/r:%A%lib\Microsoft.Web.WebView2.Core.dll" "/r:%A%lib\Microsoft.Web.WebView2.WinForms.dll" "/out:%T%\app.exe" "%A%Keepbird.cs" || exit /b 1
+"%CSC%" %OPT% /r:System.Web.Extensions.dll "/r:%A%lib\Microsoft.Web.WebView2.Core.dll" "/r:%A%lib\Microsoft.Web.WebView2.WinForms.dll" "/res:%A%signin.js,signin" "/out:%T%\app.exe" "%A%Keepbird.cs" || exit /b 1
 "%CSC%" %OPT% /define:UNINSTALL /r:System.Management.dll "/out:%T%\uninstall.exe" "/res:%A%icon.png,icon" "%A%Setup.cs" || exit /b 1
 powershell -NoProfile -Command "$i=[IO.File]::OpenRead($env:NODE);$o=[IO.File]::Create($env:T+'\node.gz');$g=New-Object IO.Compression.GZipStream($o,[IO.Compression.CompressionLevel]::Optimal);$i.CopyTo($g);$g.Close();$i.Close()" || exit /b 1
 set "R="/res:%T%\app.exe,Keepbird.exe" "/res:%T%\node.gz,node.exe" "/res:%T%\uninstall.exe,Uninstall.exe" "/res:%A%icon.png,icon" "/res:%A%icon.png,chat-saver\app\icon.png""
