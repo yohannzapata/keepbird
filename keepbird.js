@@ -24,7 +24,7 @@ const http = require("http");
 const crypto = require("crypto");
 const { spawn } = require("child_process");
 const bundle = require("./bundle.js");
-const VERSION = "2.3"; // changed by publish
+const VERSION = "2.4"; // changed by publish
 
 /* ---------------- settings ---------------- */
 const ROOT = __dirname;
