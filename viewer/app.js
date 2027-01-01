@@ -32,7 +32,7 @@
   const keep = () => { const { q, ...o } = S; localStorage.chatSaver = JSON.stringify(o); };
 
   /* ---------- the open chat ---------- */
-  let st = null, view = '', picked = null, job = null, senders = [], isGroup = false, loadedAt = 0, loading = false;
+  let st = null, view = '', picked = null, job = null, senders = [], isGroup = false, guest = '', loadedAt = 0, loading = false;
   let part = null, winStart = null, win = [0, 0], hits = [], hit = -1, exporting = false;
   const imgCache = new Map();
   const PALETTE = ['#e4e6eb', '#d7f5dd', '#fde8c8', '#e4d9fb', '#fcd5d5', '#cdeefa'];
@@ -46,7 +46,7 @@
   function useJob(j) {
     job = j;
     senders = [...new Set(job.msgs.filter((m) => !m.system).map((m) => m.sender))];
-    isGroup = senders.filter((s) => s !== 'You').length > 1;
+    const others = senders.filter((s) => s !== 'You'), people = others.filter((s) => s !== 'Meta AI'); isGroup = people.length > 1; guest = people.length === 1 && others.length > 1 ? 'Meta AI' : ''; // asking Meta AI something doesn't make it a group
     senders.forEach(person);
   }
   function visible() {
@@ -162,7 +162,7 @@
     return list;
   }
 
-  const showName = (m) => !m.mine && (S.names === 'always' || (S.names === 'auto' && isGroup));
+  const showName = (m) => !m.mine && (S.names === 'always' || (S.names === 'auto' && (isGroup || m.sender === guest)));
   const timeFor = (m) => (m.ts != null && S.time && (m.exact || S.approx) ? fmtTime(m.ts, S.timeFmt) : '');
   const imgSrc = (u) => imgCache.get(u) || u;
 
@@ -404,7 +404,7 @@
     if (!forExport) win = [from, to];
     const live = !forExport && $('.stage').classList.contains('live'); // on screen, show what Messenger shows, whatever the export choices are
     const o = live ? { ...S, showHeader: false, dateLine: true, images: true, quotes: true, time: true, msgDate: false, dateFmt: 'mdy', names: 'auto' } : S;
-    const named = (m) => !m.mine && (o.names === 'always' || (o.names === 'auto' && isGroup));
+    const named = (m) => !m.mine && (o.names === 'always' || (o.names === 'auto' && (isGroup || m.sender === guest)));
     const more = (txt, dir) => { const b = mk('button', 'more', txt); b.onclick = () => slide(dir); return b; };
     if (o.showHeader) {
       const h = mk('header');
@@ -447,7 +447,7 @@
       }
       if (m.text) { const t = mk('div'); if (live && !mark) withLinks(m.text, t); else withMarks(m.text, t, mark); b.append(t); }
       if (live && m.text && !m.reply && !(m.images || []).length && emoji.test(m.text)) b.classList.add('big');
-      if (live && !m.mine) { const line = mk('div', 'line'); line.append(avatar(isGroup || !me ? { key: '', title: m.sender, pics: 0 } : me), body); wrap.append(line); } else wrap.append(body);
+      if (live && !m.mine) { const line = mk('div', 'line'); line.append(avatar(isGroup || !me || m.sender === guest ? { key: '', title: m.sender, pics: 0 } : me), body); wrap.append(line); } else wrap.append(body);
       if (live && m.ts != null) for (const e of own) e.title = when(m.ts);
       lastRow = wrap;
       const tm = m.ts != null && o.time && (m.exact || S.approx) ? fmtTime(m.ts, S.timeFmt) : '';
