@@ -785,7 +785,12 @@
   };
 
   $('#upd').onclick = async () => {
-    const b = $('#upd'); b.disabled = true;
+    const b = $('#upd'), note = (t) => { $('#updNote').textContent = t; $('#updNote').hidden = false; clearTimeout(note.t); note.t = setTimeout(() => ($('#updNote').hidden = true), 8000); }; b.disabled = true;
+    if (!st.update) {
+      note('Checking for updates…');
+      try { note((await api('look', {})).found ? "There's a new version. Click Update to get it." : `You have the newest version (${st.version}).`); } catch (e) { note(e.message); }
+      b.disabled = false; return;
+    }
     try { await api('update', {}); $('#off h2').textContent = 'Updating…'; $('#off p').textContent = 'Keepbird closes and opens again by itself.'; } catch (e) { b.title = e.message; $('#updNote').textContent = e.message; $('#updNote').hidden = false; setTimeout(() => ($('#updNote').hidden = true), 8000); b.disabled = false; }
   };
   $('#folder').onclick = () => api('folder', { key: picked || '' }).catch(() => {});
@@ -819,7 +824,7 @@
       if (!picked && st.chats.length) { const want = decodeURIComponent(location.hash.slice(1)) || localStorage.lastChat; open((st.chats.find((c) => c.key === want) || st.chats[0]).key); }
 
       $('#problems').replaceChildren(...(st.problems || []).map((x) => { const d = document.createElement('div'), b = document.createElement('b'); b.textContent = `Can't open ${x.name}`; d.append(b, x.error); return d; }));
-      const u = st.update; $('#upd').hidden = !u; if (u && !$('#upd').disabled) $('#upd').title = `Version ${u.version} is ready${u.notes ? ': ' + u.notes : ''}. Click to restart Keepbird with it.`; $('#quit').title = `Turn off (version ${st.version})`;
+      const u = st.update; $('#upd').classList.toggle('new', !!u); $('#upd span').hidden = !u; $('#upd').setAttribute('aria-label', u ? 'Update' : 'Check for updates'); if (!$('#upd').disabled) $('#upd').title = !u ? `Check for updates (you have version ${st.version})` : `Version ${u.version} is ready${u.notes ? ': ' + u.notes : ''}. Click to restart Keepbird with it.`; $('#quit').title = `Turn off (version ${st.version})`;
       $('#navSave').hidden = $('#another').hidden = !st.app;
       drawList(); drawBar(); drawMess();
       const c = st.chats.find((x) => x.key === picked);

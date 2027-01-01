@@ -752,6 +752,7 @@ const server = http.createServer(async (req, res) => {
         .catch((e) => { log("Couldn't make a PDF:", e.message); res.writeHead(500); res.end(e.message); });
       return;
     }
+    if (p === "/api/look") { updates.look().then((r) => json(r), (e) => json({ error: e.message }, 400)); return; }
     if (p === "/api/update") { updates.apply(true).then(() => json({ ok: true }), (e) => json({ error: e.message }, 400)); return; }
     if (p === "/api/quit") { json({ ok: true }); quit(); return; }
     readBody(req, 10000).then(async (b) => {

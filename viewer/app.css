@@ -98,7 +98,7 @@ nav svg{width:24px;height:24px}nav .gap{flex:1}
 #updNote:not([hidden]),#problems div{margin:8px;padding:10px 12px;border-radius:8px;background:var(--soft);color:var(--mut);font-size:13px;line-height:18px}#problems b{display:block;color:var(--ink,inherit)}
 
 
-#upd{height:52px;color:var(--ok);font-size:11px;line-height:12px;font-weight:600;align-content:center;gap:2px}#upd[hidden]{display:none}#upd:disabled{opacity:.6}
+#upd.new{height:52px;color:var(--ok);font-size:11px;line-height:12px;font-weight:600;align-content:center;gap:2px}#upd:disabled{opacity:.6}
 /* export panel */
 #panel{width:348px;flex:none}#panel .scroll{flex:1;overflow-y:auto;padding:0 16px 16px}
 #panel h3{font-size:15px;font-weight:600;padding:20px 0 8px}#panel h3:first-child{padding-top:4px}

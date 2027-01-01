@@ -22,12 +22,12 @@ function readList(text, app, o) {
 // busy() says why now is a bad time ("It's saving a chat."), or nothing.
 module.exports = ({ app, version, dir, log, busy, test }) => {
   const o = { list: `https://raw.githubusercontent.com/${REPO}/main/updates.json`, from: `https://github.com/${REPO}/releases/download/`, key: PUBLIC_KEY, first: 60e3, every: 6 * 3600e3, away: 90e3, args: [], ...test };
-  const memo = path.join(dir, "tried.json"); let ready = null, seen = 0, checking = false, applying = false, timer;
+  const memo = path.join(dir, "tried.json"); let ready = null, seen = 0, checking = false, applying = false, trouble = "", timer;
   const tried = () => { try { return JSON.parse(fs.readFileSync(memo, "utf8")); } catch { return {}; } };
   const sha = async (f) => { const h = crypto.createHash("sha256"); for await (const b of fs.createReadStream(f)) h.update(b); return h.digest("hex"); };
 
   async function check() {
-    if (checking || ready || applying) return; checking = true;
+    if (checking || ready || applying) return; checking = true; trouble = "";
     try {
       const r = await fetch(o.list, { signal: AbortSignal.timeout(20e3), cache: "no-store" }); if (r.status === 404) return; if (!r.ok) throw new Error("GitHub answered " + r.status);
       const u = readList(await r.text(), app, o);
@@ -44,7 +44,7 @@ module.exports = ({ app, version, dir, log, busy, test }) => {
         fs.renameSync(part, file);
       }
       ready = { ...u, file }; log(`Update ${u.version} is ready.`);
-    } catch (e) { log(`Couldn't check for updates: ${e.message}`); } finally { checking = false; }
+    } catch (e) { trouble = "Couldn't check for updates. Are you online?"; log(`Couldn't check for updates: ${e.message}`); } finally { checking = false; }
   }
   // Setup closes this app, puts the new files in, and opens it again.
   async function apply(show) {
@@ -75,6 +75,8 @@ module.exports = ({ app, version, dir, log, busy, test }) => {
       timer = setInterval(() => { if (ready && !applying && Date.now() - seen > o.away && !busy()) apply(false).catch(() => {}); }, Math.min(15e3, o.away));
     },
     stop() { clearInterval(timer); }, seen() { seen = Date.now(); }, apply, check,
+    // the button: look right now
+    async look() { while (checking) await new Promise((r) => setTimeout(r, 200)); await check(); if (trouble) throw new Error(trouble); return { found: !!ready }; },
     state: () => ({ version, update: ready && { version: ready.version, notes: ready.notes, applying } }),
   };
 };
