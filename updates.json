@@ -1,0 +1,4 @@
+{
+ "payload": "{\"apps\":{\"keepbird\":{\"version\":\"2.4\",\"url\":\"https://github.com/yohannzapata/keepbird/releases/download/v2.4/Keepbird-Setup.exe\",\"size\":36483072,\"sha256\":\"19cc1a118ef07c3350880e3ec6fb45bf375c003201d10e404d4ad80ee0fdbe37\",\"notes\":\"Keepbird has its own page on GitHub now, and gets its updates from there.\"}}}",
+ "sig": "GVItOZ6GK9obmkbOTvbC6yH5Zrhc3sFwShIcPRfXa1N2A2uFgaXd7PXMl53MUihagIXz7E1GO2M85BN+BzClDA=="
+}
