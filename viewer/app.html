@@ -61,6 +61,7 @@
       <label class="jump">Go to <input id="jump" type="date" aria-label="Go to date"></label>
       <button class="ic" id="findX" aria-label="Close search" title="Close search"><svg><use href="#i-x"/></svg></button>
     </div>
+    <div id="partBar" hidden><button class="ic" id="partPrev" aria-label="Previous part" title="Previous part"><svg><use href="#i-up"/></svg></button><button class="ic" id="partNext" aria-label="Next part" title="Next part"><svg><use href="#i-down"/></svg></button><span id="partName"></span><button id="partOff">Whole chat</button></div>
     <div id="previewNote" hidden><span>This is how the exported file will look.</span><button id="previewOff">Back to chat</button></div>
     <div class="stage live" tabindex="-1"><div id="paper" class="paper"></div></div>
     <div id="none"><svg><use href="#i-chat"/></svg><h2></h2><p></p><button class="b main" id="noneGo">Open Messenger</button></div>
@@ -79,14 +80,21 @@
         <button data-fmt="json"><b>JSON</b><small>For programs</small></button>
         <button data-fmt="all" class="wide"><b>All formats</b><small>PDF, HTML, TXT, CSV and JSON in one .zip</small></button>
       </div>
+      <p class="hint" id="sum"></p>
       <p id="busy" role="status"></p>
+      <div id="prog" hidden><div><i></i></div><button id="cancel">Cancel</button></div>
 
       <h3>Split into smaller files</h3>
-      <div class="fields">
-        <label>Split by<select data-k="split"><option value="none">Don't split</option><option value="year">Year</option><option value="month">Month</option><option value="week">Week</option><option value="day">Day</option><option value="count">Number of messages</option></select></label>
-        <label id="splitNRow">Messages per file<input type="number" min="50" step="100" data-k="splitN"></label>
+      <div class="seg" role="radiogroup" aria-label="Split by">
+        <label><input type="radio" name="split" value="none" data-k="split"><span>One file</span></label><label><input type="radio" name="split" value="auto" data-k="split"><span>Automatic</span></label><label><input type="radio" name="split" value="year" data-k="split"><span>Year</span></label>
+        <label><input type="radio" name="split" value="month" data-k="split"><span>Month</span></label><label><input type="radio" name="split" value="week" data-k="split"><span>Week</span></label><label><input type="radio" name="split" value="day" data-k="split"><span>Day</span></label>
       </div>
       <p class="hint" id="splitInfo"></p>
+      <div id="sizeRow"><div class="seg" role="radiogroup" aria-label="Messages in each file">
+        <label><input type="radio" name="splitN" value="500" data-k="splitN"><span>Short<small>About 500</small></span></label><label><input type="radio" name="splitN" value="2000" data-k="splitN"><span>Medium<small>About 2,000</small></span></label><label><input type="radio" name="splitN" value="5000" data-k="splitN"><span>Long<small>About 5,000</small></span></label>
+      </div></div>
+      <label class="tgl" id="cutRow"><span>Cut very long ones into pieces</span><input type="checkbox" data-k="cutLong"></label>
+      <div id="partTools"><label><input type="checkbox" id="allParts"><span>All</span></label><span id="partCount" role="status"></span></div>
       <div id="parts"></div>
 
       <h3>Which messages</h3>

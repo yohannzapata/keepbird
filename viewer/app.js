@@ -22,11 +22,13 @@
     title: '', showHeader: true, pageSize: 'A4', paper: 'light', pageNums: true,
     names: 'auto', images: true, quotes: true, system: true, textSize: 15, spacing: 10, imageSize: 260,
     time: true, dateLine: true, msgDate: false, approx: false, timeFmt: '12', dateFmt: 'mdy',
-    onlyMatches: false, from: '', to: '', people: {}, split: 'none', splitN: 1000,
+    onlyMatches: false, from: '', to: '', people: {}, split: 'none', splitN: 2000, cutLong: true,
   };
   const ONE = { title: '', from: '', to: '', onlyMatches: false }; // belong to one chat, so never carried over to another
   let S = { ...DEF, people: {}, q: '' };
   try { Object.assign(S, JSON.parse(localStorage.chatSaver || '{}'), ONE, { q: '' }); } catch { /* start fresh */ }
+  if (S.split === 'count') S.split = 'auto'; // from before
+  if (![500, 2000, 5000].includes(+S.splitN)) S.splitN = 2000;
   const keep = () => { const { q, ...o } = S; localStorage.chatSaver = JSON.stringify(o); };
 
   /* ---------- the open chat ---------- */
@@ -72,55 +74,77 @@
     return fmtDate(ts, S.dateFmt);
   }
   // Splits a list of messages into parts. Messages without a time stay with
-  // the message before them. "Number of messages" never cuts a day in half
-  // unless that one day is very long.
+  // the message before them.
   let partsCache = { key: null, val: null };
   function splitParts(list) {
     if (list === filteredCache.val) {
-      const key = [S.split, S.splitN, S.dateFmt, filteredCache.key].join('|');
-      if (partsCache.key !== key) partsCache = { key, val: splitPartsNow(list) };
+      const key = [S.split, S.splitN, S.cutLong, S.dateFmt, S.timeFmt, filteredCache.key].join('|');
+      if (partsCache.key !== key || partsCache.list !== list) partsCache = { key, list, val: splitPartsNow(list) };
       return partsCache.val;
     }
     return splitPartsNow(list);
   }
+  const LONG = 5000; // more than this in one file is slow to open
+  // Cuts a list into pieces of about n messages. Of the places around each n it
+  // takes the one where the chat was quiet the longest, best between two days or months.
+  function cutQuiet(list, n) {
+    const out = []; let from = 0;
+    while (list.length - from > n * 1.3) {
+      let best = -1, at = from + n;
+      for (let i = from + Math.ceil(n * 0.7); i <= Math.min(from + Math.floor(n * 1.3), list.length - 1); i++) {
+        const a = list[i - 1].ts, b = list[i].ts; if (a == null || b == null) continue;
+        const gap = Math.log2(1 + Math.max(0, b - a) / 60000); if (gap < best - 4) continue;
+        const score = gap + (dayKey(a) !== dayKey(b) ? 1.5 : 0) + (dayKey(a).slice(0, 7) !== dayKey(b).slice(0, 7) ? 2 : 0) - (Math.abs(i - from - n) / n) * 4;
+        if (score > best) { best = score; at = i; }
+      }
+      out.push(list.slice(from, at)); from = at;
+    }
+    out.push(list.slice(from)); return out;
+  }
   function splitPartsNow(list) {
     if (S.split === 'none' || !list.length) return [{ msgs: list, label: '', key: 'all' }];
-    const out = [];
-    if (S.split === 'count') {
-      const n = Math.max(50, +S.splitN || 1000);
-      let cur = [], prevDay = null;
-      for (const m of list) {
-        const dk = m.ts != null ? dayKey(m.ts) : prevDay;
-        if (cur.length >= n && (dk !== prevDay || cur.length >= n * 2)) { out.push({ msgs: cur }); cur = []; }
-        cur.push(m); prevDay = dk;
-      }
-      if (cur.length) out.push({ msgs: cur });
-      out.forEach((p, i) => { p.key = String(i + 1); p.label = 'Part ' + (i + 1); });
-    } else {
+    let out = [];
+    if (S.split === 'auto') out = cutQuiet(list, +S.splitN || 2000).map((msgs, i) => ({ msgs, key: 'a' + i }));
+    else {
       let cur = null;
       for (const m of list) {
         const k = m.ts != null ? groupKey(m.ts) : null;
-        if (!cur || (k && k !== cur.key)) { cur = { key: k || '?', label: k ? groupLabel(m.ts) : 'Undated', msgs: [] }; out.push(cur); }
+        if (!cur || (k && k !== cur.key)) { cur = { key: k || '?', label: k ? groupLabel(m.ts) : 'No date', msgs: [] }; out.push(cur); }
         cur.msgs.push(m);
       }
+      if (S.cutLong) out = out.flatMap((p) => { const c = p.msgs.length > LONG * 1.3 ? cutQuiet(p.msgs, LONG) : [p.msgs]; return c.length < 2 ? [p] : c.map((msgs, i) => ({ msgs, key: `${p.key}#${i + 1}`, label: `${p.label}, ${i + 1} of ${c.length}`, piece: i + 1 })); });
     }
     for (const p of out) {
-      const d = p.msgs.filter((m) => m.ts != null);
-      p.first = d.length ? d[0].ts : null; p.last = d.length ? d[d.length - 1].ts : null;
-      p.range = p.first == null ? '' : dayKey(p.first) === dayKey(p.last) ? fmtDate(p.first, S.dateFmt) : `${fmtDate(p.first, S.dateFmt)} – ${fmtDate(p.last, S.dateFmt)}`;
+      p.first = p.last = null; p.photos = 0;
+      for (const m of p.msgs) { if (m.ts != null) { if (p.first == null) p.first = m.ts; p.last = m.ts; } p.photos += (m.images || []).length; }
     }
+    out.forEach((p, i) => { // the time is added when two parts share a day
+      if (p.first == null) { p.range = ''; p.label = p.label || 'No date'; return; }
+      const a = out[i - 1], b = out[i + 1], cutA = a && a.last != null && dayKey(a.last) === dayKey(p.first), cutB = b && b.first != null && dayKey(b.first) === dayKey(p.last);
+      const x = fmtDate(p.first, S.dateFmt) + (cutA ? ', ' + fmtTime(p.first, S.timeFmt) : ''), y = fmtDate(p.last, S.dateFmt) + (cutB ? ', ' + fmtTime(p.last, S.timeFmt) : '');
+      p.range = dayKey(p.first) === dayKey(p.last) ? (cutA || cutB ? `${fmtDate(p.first, S.dateFmt)}, ${fmtTime(p.first, S.timeFmt)} – ${fmtTime(p.last, S.timeFmt)}` : x) : `${x} – ${y}`;
+      p.label = p.label || p.range;
+    });
     return out;
   }
   const safeName = (s) => s.replace(/[\\/:*?"<>|]+/g, '-').replace(/\s+/g, ' ').trim().slice(0, 80);
-  function partFileName(p, i, total) {
-    const nn = String(i + 1).padStart(String(total).length < 2 ? 2 : String(total).length, '0');
-    if (S.split === 'count') return safeName(`${nn} - ${p.first != null ? dayKey(p.first) + ' to ' + dayKey(p.last) : p.label}`);
-    if (S.split === 'month' && p.first != null) return safeName(`${nn} - ${p.key} ${new Date(p.first).toLocaleDateString(undefined, { month: 'long' })}`);
-    if (S.split === 'week' && p.first != null) return safeName(`${nn} - week of ${p.key}`);
-    if (S.split === 'day' && p.first != null) return safeName(`${nn} - ${p.key}`);
-    return safeName(`${nn} - ${p.label}`);
+  // File names start with the date, so they're in order anywhere. Long lists go in folders.
+  function fileNames(ps) {
+    const used = new Set(), month = (t) => new Date(t).toLocaleDateString(undefined, { month: 'long' }), years = new Set(), months = new Set();
+    for (const p of ps) if (p.first != null) { years.add(new Date(p.first).getFullYear()); months.add(dayKey(p.first).slice(0, 7)); }
+    for (const p of ps) {
+      let n = 'No date', dir = '';
+      if (p.first != null) {
+        const a = dayKey(p.first), b = dayKey(p.last), ym = a.slice(0, 7);
+        n = S.split === 'year' ? ym.slice(0, 4) : S.split === 'month' ? `${ym} ${month(p.first)}` : S.split === 'day' ? `${a} ${new Date(p.first).toLocaleDateString(undefined, { weekday: 'long' })}` : S.split === 'week' && !p.piece ? `${dayKey(mondayOf(p.first))} week` : a === b ? a : `${a} to ${b}`;
+        dir = S.split === 'day' ? (months.size > 1 ? `${ym} ${month(p.first)}/` : '') : S.split !== 'year' && years.size > 1 ? ym.slice(0, 4) + '/' : '';
+      }
+      if (p.piece) n += ` part ${String(p.piece).padStart(2, '0')}`;
+      n = safeName(n); let u = n; for (let i = 2; used.has(dir + u); i++) u = `${n} (${i})`;
+      used.add(dir + u); p.dir = dir; p.file = u;
+    }
+    return ps;
   }
-
 
   let filteredCache = { key: null, val: null };
   function filtered() {
@@ -430,6 +454,8 @@
     return fmtDate(ts, 'mdy') + ', ' + t;
   }
   const shownPart = () => (S.split !== 'none' && part != null ? splitParts(filtered())[part] : null);
+  let off = new Set(); // parts that aren't ticked
+  const chosen = () => { const ps = splitParts(filtered()); return S.split === 'none' ? ps : ps.filter((p) => !off.has(p.key)); };
 
   // Keeps the message you're looking at in the same place after a redraw.
   function anchor() {
@@ -501,60 +527,119 @@
   async function loadImages(list, note) {
     if (!S.images) return;
     const queue = [...new Set(list.flatMap((m) => (m.images || []).concat((m.reply && m.reply.image) || [])))].filter((u) => !imgCache.has(u)), all = queue.length; let done = 0;
-    const work = async () => { while (queue.length) { const u = queue.shift(); try { imgCache.set(u, await toDataUrl(u)); } catch { /* picture missing */ } done++; if (done % 10 === 0) busy(`${note}Loading pictures, ${num(done)} of ${num(all)}…`); } };
+    const work = async () => { while (queue.length) { check(); const u = queue.shift(); try { imgCache.set(u, await toDataUrl(u)); } catch { /* picture missing */ } done++; if (done % 10 === 0) busy(`${note}Loading pictures, ${num(done)} of ${num(all)}…`); } };
     await Promise.all([work(), work(), work(), work()]);
   }
   let cssText = null;
+  // Previous, all parts, next: at the top and bottom of every web page.
+  const NAV = '.nav{max-width:860px;margin:0 auto;padding:12px 4px;display:flex;justify-content:space-between;gap:16px;font:600 14px system-ui,sans-serif}.nav a{color:#0866ff;text-decoration:none}.nav a:hover{text-decoration:underline}.nav span{flex:1}.nav span:nth-child(2){text-align:center}.nav span:last-child{text-align:right}@media print{.nav{display:none}}';
   async function pageDoc(label, p, forPdf) {
     cssText = cssText || await (await fetch('/viewer/paper.css')).text();
     const host = mk('div'); render(p, host);
     $$('img', host).forEach((i) => i.removeAttribute('loading'));
     const esc = (s) => s.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
     const bg = forPdf ? (S.paper === 'dark' ? '#18191a' : '#ffffff') : (S.paper === 'dark' ? '#0e0f10' : '#f0f2f5');
-    return `<!doctype html><html><head><meta charset="utf-8"><title>${esc((S.title || job.title) + (label ? ' — ' + label : ''))}</title><meta name="viewport" content="width=device-width,initial-scale=1"><style>${cssText}body{background:${bg};padding:${forPdf ? 0 : 20}px;-webkit-print-color-adjust:exact;print-color-adjust:exact}</style><style>@page{size:${S.pageSize};margin:14mm}</style></head><body>${host.outerHTML}</body></html>`;
+    return `<!doctype html><html><head><meta charset="utf-8"><title>${esc((S.title || job.title) + (label ? ' — ' + label : ''))}</title><meta name="viewport" content="width=device-width,initial-scale=1"><style>${cssText}body{background:${bg};padding:${forPdf ? 0 : 20}px;-webkit-print-color-adjust:exact;print-color-adjust:exact}</style><style>@page{size:${S.pageSize};margin:14mm}${p.nav && !forPdf ? NAV : ''}</style></head><body>${forPdf ? '' : p.nav || ''}${host.outerHTML}${forPdf ? '' : p.nav || ''}</body></html>`;
   }
+  let cancelled = false; const check = () => { if (cancelled) throw new Error('cancelled'); };
+  $('#cancel').onclick = () => { cancelled = true; $('#cancel').disabled = true; busy('Stopping…'); };
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const link = (path) => path.split('/').map(encodeURIComponent).join('/');
   async function exportAs(fmt) {
-    const split = S.split !== 'none' && part == null, one = shownPart(), total = S.split === 'none' ? 1 : splitParts(filtered()).length;
-    const ps = split ? splitParts(filtered()) : [one || { msgs: visible(), label: '' }];
-    if (!ps.length || !ps[0].msgs.length) { busy('There are no messages to export.', true); return; }
+    fileNames(splitParts(filtered())); const ps = chosen(), split = ps.length > 1;
+    if (!ps.length) { busy('Tick at least one part first.', true); return; }
+    if (!ps.some((p) => p.msgs.length)) { busy('There are no messages to export.', true); return; }
     const fmts = fmt === 'all' ? ['pdf', 'html', 'txt', 'csv', 'json'] : [fmt], heavy = fmts.some((f) => /pdf|html|img/.test(f));
-    const base = fileBase() + (one ? '-' + partFileName(one, part, total).replace(/\s+-\s+/g, '_').replace(/\s+/g, '-') : '');
-    const files = [];
+    const base = fileBase() + (S.split !== 'none' && !split ? '-' + ps[0].file.replace(/\s+/g, '-') : ''), zip = makeZip.stream(), total = ps.reduce((n, p) => n + p.msgs.length, 0);
+    let files = 0, seen = 0, only = null, drew = 0;
+    const put = (name, data) => { files++; if (files === 1) only = { name, data }; else { if (only) { zip.add(only.name, only.data); only = null; } zip.add(name, data); } };
+    if (split && fmts.includes('html')) put((fmt === 'all' ? 'HTML/' : '') + '00 Start here.html', bytes(startPage(ps)));
     for (let i = 0; i < ps.length; i++) {
-      const note = ps.length > 1 ? `Part ${i + 1} of ${ps.length}. ` : '', p = { msgs: ps[i].msgs, label: ps[i].label || '' };
+      const q = ps[i], note = split ? `${i + 1} of ${ps.length}, ${q.label}. ` : '', p = { msgs: q.msgs, label: q.label || '' };
+      const up = q.dir ? '../' : '', to = (x, t) => (x ? `<a href="${up}${link(x.dir + x.file + '.html')}">${esc(t(x.label))}</a>` : '');
+      if (split) p.nav = `<div class="nav"><span>${to(ps[i - 1], (l) => '‹ ' + l)}</span><span><a href="${up}${link('00 Start here.html')}">All parts</a></span><span>${to(ps[i + 1], (l) => l + ' ›')}</span></div>`;
       if (heavy) { busy(note + 'Loading pictures…'); await loadImages(p.msgs, note); }
       for (const f of fmts) {
-        busy(`${note}Making ${f === 'img' ? 'the images' : f.toUpperCase()}…`); await new Promise((r) => setTimeout(r, 20));
-        const name = split ? partFileName(ps[i], i, ps.length) : base;
-        for (const o of await build(f, p.msgs, p.label, p)) files.push({ name: (fmt === 'all' ? f.toUpperCase() + '/' : f === 'img' && split ? name + '/' : '') + name + o.ext, data: o.data });
+        check(); $('#prog i').style.width = (100 * (seen + (q.msgs.length * fmts.indexOf(f)) / fmts.length)) / total + '%';
+        busy(`${note}Making ${f === 'img' ? 'the images' : f.toUpperCase()}…`);
+        if (Date.now() - drew > 80) { await new Promise((r) => setTimeout(r, 20)); drew = Date.now(); } // lets the window draw
+        const name = split ? q.dir + (f === 'img' ? q.file + '/' : '') + q.file : base;
+        for (const o of await build(f, p.msgs, p.label, p)) put((fmt === 'all' ? f.toUpperCase() + '/' : '') + name + o.ext, o.data);
       }
-      imgCache.clear(); // thousands of pictures don't fit in memory at once
+      seen += q.msgs.length; imgCache.clear(); // thousands of pictures don't fit in memory at once
     }
-    if (split && fmts.includes('html')) {
-      const esc = (s) => s.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c])), t = esc(S.title || job.title);
-      const rows = ps.map((p, i) => `<li><a href="${encodeURI(partFileName(p, i, ps.length) + '.html')}">${esc(p.label)}</a><span>${num(p.msgs.length)} messages${p.range ? ' · ' + p.range : ''}</span></li>`).join('');
-      files.unshift({ name: (fmt === 'all' ? 'HTML/' : '') + '00 - Start here.html', data: bytes(`<!doctype html><meta charset="utf-8"><title>${t}</title><style>body{font:15px system-ui,sans-serif;max-width:720px;margin:40px auto;padding:0 20px;color:#050505}li{margin:8px 0}a{font-weight:600;color:#0866ff;text-decoration:none}span{color:#65676b;margin-left:8px;font-size:13px}</style><h1>${t}</h1><p>${ps.length} parts</p><ol>${rows}</ol>`) });
-    }
-    if (files.length === 1) download(new Blob([files[0].data], { type: MIME[fmt] || 'image/png' }), files[0].name);
-    else { busy('Packing the .zip…'); await new Promise((r) => setTimeout(r, 20)); download(makeZip(files), base + (split ? '-by-' + (S.split === 'count' ? S.splitN + '-messages' : S.split) : '') + (fmt === 'all' ? '-all-formats' : fmt === 'img' ? '-images' : '') + '.zip'); }
-    busy(`Done: ${files.length === 1 ? 'one file' : num(files.length) + ' files in one .zip'}.`);
+    check(); $('#prog i').style.width = '100%';
+    if (only) download(new Blob([only.data], { type: MIME[fmt] || 'image/png' }), only.name);
+    else download(zip.end(), base + (split ? '-' + ({ auto: 'parts' }[S.split] || 'by-' + S.split) : '') + (fmt === 'all' ? '-all-formats' : fmt === 'img' ? '-images' : '') + '.zip');
+    busy(`Done: ${files === 1 ? 'one file' : num(files) + ' files in one .zip'}.`);
+  }
+  // The first page of a split HTML export: every part, with how much is in it.
+  function startPage(ps) {
+    const max = Math.max(...ps.map((p) => p.msgs.length)); let head = null;
+    const rows = ps.map((p) => {
+      const g = groupOf(p), h = g !== head ? `<h2>${esc(g)}</h2>` : ''; head = g;
+      return `${h}<a href="${link(p.dir + p.file + '.html')}"><b>${esc(p.label)}</b><small>${esc(about(p))}</small><i style="width:${Math.max(1, Math.round((100 * p.msgs.length) / max))}%"></i></a>`;
+    }).join('');
+    return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(S.title || job.title)}</title><style>body{font:15px/20px system-ui,sans-serif;max-width:640px;margin:40px auto;padding:0 20px;color:#050505}h1{margin:0}p{color:#65676b;margin:4px 0 16px}h2{font-size:15px;margin:24px 0 4px}a{display:block;padding:10px 12px;border-radius:10px;color:inherit;text-decoration:none}a:hover{background:#f0f2f5}small{display:block;color:#65676b}i{display:block;height:4px;border-radius:2px;background:#0866ff;margin-top:6px}</style></head><body><h1>${esc(S.title || job.title)}</h1><p>${num(ps.reduce((n, p) => n + p.msgs.length, 0))} messages in ${num(ps.length)} parts</p>${rows}</body></html>`;
   }
   $$('[data-fmt]').forEach((b) => (b.onclick = async () => {
     if (exporting || !job) return;
-    exporting = true; $$('[data-fmt]').forEach((x) => (x.disabled = true));
-    try { await exportAs(b.dataset.fmt); } catch (e) { busy("That didn't work: " + e.message, true); }
-    exporting = false; $$('[data-fmt]').forEach((x) => (x.disabled = false));
+    exporting = true; cancelled = false; $('#cancel').disabled = false; $('#prog i').style.width = '0'; $('#prog').hidden = false; $$('[data-fmt]').forEach((x) => (x.disabled = true));
+    try { await exportAs(b.dataset.fmt); } catch (e) { imgCache.clear(); if (cancelled) busy('Stopped. Nothing was saved.'); else busy("That didn't work: " + e.message, true); }
+    exporting = false; $('#prog').hidden = true; $$('[data-fmt]').forEach((x) => (x.disabled = false));
   }));
+  const about = (p) => `${num(p.msgs.length)} message${p.msgs.length === 1 ? '' : 's'}${p.photos ? ` · ${num(p.photos)} photo${p.photos === 1 ? '' : 's'}` : ''}${p.range && p.range !== p.label && (p.piece || S.split === 'week') ? ' · ' + p.range : ''}`;
+  const groupOf = (p) => (p.first == null ? 'No date' : S.split === 'day' ? monthName(p.first) : S.split === 'year' ? '' : String(new Date(p.first).getFullYear()));
+  const HINT = {
+    none: 'Everything goes in one file.', auto: 'Cuts where the chat went quiet, so a conversation stays together.',
+    year: 'One file for each year.', month: 'One file for each month.', week: 'One file for each week, Monday to Sunday.', day: 'One file for each day.',
+  };
+  let shownGroups = new Set(), openFor = '';
   function drawParts() {
-    const box = $('#parts'); box.replaceChildren(); $('#splitNRow').hidden = S.split !== 'count';
-    if (!job) return;
-    if (S.split === 'none') { $('#splitInfo').textContent = `One file with ${num(filtered().length)} messages.`; return; }
-    const ps = splitParts(filtered());
-    $('#splitInfo').textContent = part == null ? `${num(ps.length)} files in one .zip. Click one to read or export just that part.` : 'Only the selected part is exported.';
-    const row = (txt, small, n) => { const b = mk('button'); b.append(mk('span', '', txt), mk('small', '', small)); b.setAttribute('aria-pressed', part === n); b.onclick = () => { part = n; const y = box.scrollTop; redraw(); box.scrollTop = y; }; box.append(b); };
-    if (part != null) row('Show the whole chat', `${num(filtered().length)} messages`, null);
-    ps.forEach((p, i) => row(p.label, `${num(p.msgs.length)} messages${p.range && S.split !== 'day' && p.range !== p.label ? ' · ' + p.range : ''}`, i));
+    const box = $('#parts'), split = S.split !== 'none', y = box.scrollTop; box.replaceChildren();
+    $('#splitInfo').textContent = HINT[S.split]; $('#sizeRow').hidden = S.split !== 'auto'; $('#cutRow').hidden = !split || S.split === 'auto' || S.split === 'day'; $('#partTools').hidden = !split;
+    drawReading(); if (!job) return;
+    if (!split) { ticked(); return; }
+    const ps = splitParts(filtered()), groups = new Map(), max = Math.max(1, ...ps.map((p) => p.msgs.length));
+    ps.forEach((p, i) => { const g = groupOf(p); if (!groups.has(g)) groups.set(g, []); groups.get(g).push([p, i]); });
+    const key = [picked, S.split].join(); if (openFor !== key) { openFor = key; shownGroups = new Set(ps.length <= 24 ? groups.keys() : [[...groups.keys()].pop()]); }
+    const tick = (ids, name) => { const c = mk('input'); c.type = 'checkbox'; c.ids = ids; c.setAttribute('aria-label', 'Export ' + name); c.onchange = () => { for (const k of ids) if (c.checked) off.delete(k); else off.add(k); ticked(); }; return c; };
+    for (const [g, list] of groups) {
+      const rows = mk('div', 'rows');
+      if (groups.size > 1) {
+        const h = mk('div', 'grp'), b = mk('button'), n = list.reduce((a, [p]) => a + p.msgs.length, 0), set = (on) => { b.setAttribute('aria-expanded', on); rows.hidden = !on; if (on) { shownGroups.add(g); fillRows(); } else shownGroups.delete(g); };
+        b.append(mk('b', '', g), mk('small', '', `${num(list.length)} file${list.length === 1 ? '' : 's'} · ${num(n)} messages`), icon('more')); b.onclick = () => set(rows.hidden); h.append(tick(list.map(([p]) => p.key), g), b); box.append(h);
+        set(shownGroups.has(g));
+      } else fillRows();
+      box.append(rows);
+      function fillRows() { // only made when they're seen: a long chat has hundreds of days
+        if (rows.firstChild) return;
+        for (const [p, i] of list) {
+          const r = mk('div', 'part'), b = mk('button'), bar = mk('i'); r.dataset.i = i; bar.style.width = Math.max(1, (100 * p.msgs.length) / max) + '%'; b.title = 'Read this part';
+          b.append(mk('span', '', p.label), mk('small', '', about(p)), bar); b.onclick = () => { part = part === i ? null : i; winStart = null; render(); toEnd(); drawHits(); drawReading(); };
+          r.append(tick([p.key], p.label), b); rows.append(r);
+        }
+        ticked(); drawReading();
+      }
+    }
+    ticked(); drawReading(); box.scrollTop = y;
   }
+  // The ticks, and what an export would save now.
+  function ticked() {
+    for (const c of $$('#parts input')) { const n = c.ids.filter((k) => !off.has(k)).length; c.checked = n > 0; c.indeterminate = n > 0 && n < c.ids.length; c.closest('.part,.grp').classList.toggle('no', !n); }
+    const ps = chosen(), all = splitParts(filtered()).length, msgs = ps.reduce((n, p) => n + p.msgs.length, 0), a = $('#allParts');
+    a.checked = ps.length > 0; a.indeterminate = ps.length > 0 && ps.length < all; $('#partCount').textContent = `${num(ps.length)} of ${num(all)} ticked`;
+    $('#sum').textContent = !ps.length ? 'Nothing is ticked below.' : `${num(msgs)} messages in ${ps.length === 1 ? 'one file' : num(ps.length) + ' files'}`;
+  }
+  $('#allParts').onchange = (e) => { off.clear(); if (!e.target.checked) for (const p of splitParts(filtered())) off.add(p.key); ticked(); };
+  // The strip above the chat while you read one part.
+  function drawReading() {
+    const p = job && shownPart(), n = p ? splitParts(filtered()).length : 0; $('#partBar').hidden = !p;
+    for (const r of $$('#parts .part')) r.classList.toggle('on', +r.dataset.i === part);
+    if (p) { $('#partName').textContent = p.label; $('#partPrev').disabled = part === 0; $('#partNext').disabled = part >= n - 1; }
+  }
+  const goPart = (i) => { part = i; winStart = null; render(); toEnd(); drawHits(); drawReading(); const r = i != null && $(`#parts .part[data-i="${i}"]`); if (r) r.scrollIntoView({ block: 'nearest' }); };
+  $('#partPrev').onclick = () => goPart(part - 1); $('#partNext').onclick = () => goPart(part + 1); $('#partOff').onclick = () => goPart(null);
   function drawPeople() {
     const box = $('#people'); box.replaceChildren();
     for (const n of senders) {
@@ -568,15 +653,15 @@
     const a = anchor(); $('.stage').classList.toggle('live', !on); $('#previewNote').hidden = !on; render(); restore(a, true);
   }
   $('#previewOff').onclick = () => preview(false);
-  const fill = () => $$('[data-k]').forEach((e) => { const v = S[e.dataset.k]; if (e.type === 'checkbox') e.checked = !!v; else e.value = v; });
+  const fill = () => $$('[data-k]').forEach((e) => { const v = S[e.dataset.k]; if (e.type === 'checkbox') e.checked = !!v; else if (e.type === 'radio') e.checked = e.value === String(v); else e.value = v; });
   $$('[data-k]').forEach((e) => e.addEventListener('input', () => {
-    const k = e.dataset.k; S[k] = e.type === 'checkbox' ? e.checked : e.type === 'range' || e.type === 'number' ? +e.value || 0 : e.value; keep();
+    const k = e.dataset.k; S[k] = e.type === 'checkbox' ? e.checked : k === 'splitN' ? +e.value : e.type === 'range' || e.type === 'number' ? +e.value || 0 : e.value; keep();
     if (!job) return;
-    if (k === 'split' || k === 'splitN') { const had = part != null; part = null; if (had) redraw(); else drawParts(); }
-    else if (e.dataset.look !== undefined) { if (k === 'dateFmt') drawParts(); preview(true); }
-    else if (k in ONE || k === 'system') { part = null; redraw(); }
+    if (k === 'split' || k === 'splitN' || k === 'cutLong') { const had = part != null; part = null; off.clear(); if (had) redraw(); else drawParts(); }
+    else if (e.dataset.look !== undefined) { if (k === 'dateFmt' || k === 'timeFmt') drawParts(); preview(true); }
+    else if (k in ONE || k === 'system') { part = null; off.clear(); redraw(); }
   }));
-  $('#reset').onclick = () => { S = { ...DEF, people: {}, q: S.q }; senders.forEach(person); keep(); fill(); drawPeople(); part = null; preview(false); redraw(); };
+  $('#reset').onclick = () => { S = { ...DEF, people: {}, q: S.q }; senders.forEach(person); keep(); fill(); drawPeople(); part = null; off.clear(); preview(false); redraw(); };
   function panel(on) { $('#panel').hidden = !on; $('#exportBtn').setAttribute('aria-pressed', on); if (!on && job && !$('#previewNote').hidden) preview(false); }
   $('#exportBtn').onclick = () => panel($('#panel').hidden); $('#hidePanel').onclick = () => panel(false);
 
@@ -627,7 +712,7 @@
   }
   async function open(key) {
     if (exporting || key === picked) return;
-    picked = key; job = null; part = null; winStart = null; Object.assign(S, ONE, { q: '' }); $('#q').value = ''; finder(false); fill(); busy('');
+    picked = key; job = null; part = null; off.clear(); winStart = null; Object.assign(S, ONE, { q: '' }); $('#q').value = ''; finder(false); fill(); busy('');
     $('.stage').classList.add('live'); $('#previewNote').hidden = true; $('#paper').replaceChildren();
     localStorage.lastChat = key; drawList(); drawBar(); await load();
   }
