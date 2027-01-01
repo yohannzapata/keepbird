@@ -19,7 +19,7 @@ using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: AssemblyVersion("2.1.0.0")]
+[assembly: AssemblyVersion("2.2.0.0")]
 [assembly: AssemblyProduct("Keepbird")]
 #if UNINSTALL
 [assembly: AssemblyTitle("Remove Keepbird")]
@@ -28,7 +28,7 @@ using Microsoft.Win32;
 #endif
 
 static class Setup {
-  const string Name = "Keepbird", Version = "2.1";
+  const string Name = "Keepbird", Version = "2.2";
   // Everything that gets installed; removing deletes exactly these.
   static readonly string[] Files = { "Keepbird.exe", "node.exe", "Uninstall.exe", "Microsoft.Web.WebView2.Core.dll", "Microsoft.Web.WebView2.WinForms.dll", "WebView2Loader.dll", "WebView2-LICENSE.txt",
     "chat-saver\\chat-saver.js", "chat-saver\\reader.js", "chat-saver\\bundle.js", "chat-saver\\updater.js", "chat-saver\\app\\icon.png", "chat-saver\\viewer\\app.html", "chat-saver\\viewer\\app.css", "chat-saver\\viewer\\app.js", "chat-saver\\viewer\\paper.css", "chat-saver\\viewer\\lib.js" };
@@ -89,7 +89,7 @@ static class Setup {
         return 0;
       } catch (Exception e) {
         Console.WriteLine("ERROR " + e.Message);
-        if (update) try { File.WriteAllText(Path.Combine(home, "data\\update-error.txt"), e.ToString()); Process.Start(new ProcessStartInfo(AppExe, (open ? "" : "--no-window") + testArgs) { UseShellExecute = false }); } catch { } // the app must not stay closed
+        if (update) try { File.WriteAllText(Path.Combine(home, "data\\update-error.txt"), e.ToString()); Until(20, delegate { return Using("Name='Keepbird.exe'", prog).Count == 0; }); Process.Start(new ProcessStartInfo(AppExe, (open ? "" : "--no-window") + testArgs) { UseShellExecute = false }); } catch { } // the app must not stay closed
         return 1;
       }
     }
@@ -237,7 +237,11 @@ static class Setup {
   }
 
   /* ---------- turning off whatever is running ---------- */
+  // An app that's just turning off can drop the line halfway: that's always a WebException here.
   static string Http(string path, string token) {
+    try { return Ask(path, token); } catch (WebException) { throw; } catch (Exception e) { throw new WebException(e.Message, WebExceptionStatus.ConnectionClosed); }
+  }
+  static string Ask(string path, string token) {
     var r = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + port + "/" + path);
     r.Proxy = null; r.Timeout = 4000; r.KeepAlive = false;
     if (token != null) { r.Method = "POST"; r.Headers["X-Token"] = token; byte[] b = Encoding.UTF8.GetBytes("{}"); r.ContentLength = b.Length; using (var s = r.GetRequestStream()) s.Write(b, 0, b.Length); }
@@ -252,13 +256,13 @@ static class Setup {
     return ids;
   }
   static void StopApp() {
-    if (!Quiet()) {
-      var m = Regex.Match(Http("", null), "TOKEN = \"(\\w+)\"");
-      if (!m.Success) throw new Exception("The old Chat Saver is still open. Close its Messenger window (the one in Chrome), wait a moment and try again.");
-      Http("api/quit", m.Groups[1].Value);
-      // It saves what it has and finishes downloading pictures before it stops.
-      if (!Until(60, Quiet)) throw new Exception("Keepbird is still busy. Turn it off from its icon by the clock, then try again.");
-    }
+    bool asked = false; int odd = 0;
+    // It finishes what it's doing before it stops. It may also be turning off already.
+    if (!Until(60, delegate {
+      if (Quiet()) return true; if (asked) return false;
+      try { var m = Regex.Match(Http("", null), "TOKEN = \"(\\w+)\""); if (!m.Success) { if (++odd < 16) return false; throw new Exception("The old Chat Saver is still open. Close its Messenger window (the one in Chrome), wait a moment and try again."); } Http("api/quit", m.Groups[1].Value); asked = true; } catch (WebException) { }
+      return false;
+    })) throw new Exception("Keepbird is still busy. Turn it off from its icon by the clock, then try again.");
     // Everything is saved by now, so an app that lingers (say, showing a message) can be ended.
     End("Keepbird.exe", prog, 6);
     End("node.exe", prog, 5); // if it was still starting
