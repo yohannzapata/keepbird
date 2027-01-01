@@ -39,7 +39,7 @@ Making PDFs also needs Chrome or Edge, and Windows comes with Edge.
 
 ## Updates
 
-Keepbird looks for a new version when it starts and every 6 hours. It's installed by itself while you're not using the app. If the window is open, a green update button shows up instead. Updates are signed, and the app refuses anything that isn't.
+Keepbird looks for a new version when it starts and every 6 hours, or when you click the round arrow on the left. It's installed by itself while you're not using the app. If the window is open, the button turns green instead. Updates are signed, and the app refuses anything that isn't.
 
 ## Privacy
 
