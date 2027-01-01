@@ -1,10 +1,10 @@
 @echo off
-rem Builds "Keepbird Setup.exe" (next to the keepbird folder) with the compiler that comes with Windows.
+rem Builds "Keepbird Setup.exe" (in the main folder) with the compiler that comes with Windows.
 rem Needs Node.js on this PC: its node.exe goes inside the setup file.
 setlocal
 set "A=%~dp0"
 set "M=%~dp0.."
-if "%~1"=="" (set "OUT=%~dp0..\..\Keepbird Setup.exe") else set "OUT=%~1"
+if "%~1"=="" (set "OUT=%~dp0..\Keepbird Setup.exe") else set "OUT=%~1"
 set "T=%TEMP%\keepbird-build"
 set "CSC=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 if not exist "%T%" mkdir "%T%"
