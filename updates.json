@@ -1,4 +1,4 @@
 {
- "payload": "{\"apps\":{\"keepbird\":{\"version\":\"2.5\",\"url\":\"https://github.com/yohannzapata/keepbird/releases/download/v2.5/Keepbird-Setup.exe\",\"size\":36487168,\"sha256\":\"455f5e5016991c7513016b933518e459c334525b801928511f443a03d3fa7cb3\",\"notes\":\"Fixes messages from one chat getting saved in another when you switched chats. Adds a button that checks for updates.\"}}}",
- "sig": "JQIlxfWJ6ae3ROPUiQAICNhSXquBU2oF/Prxw1phWLNsmHcu1p44AENzvt0t85BYRGAUu83RX0Uc+J6iE/K/Dg=="
+ "payload": "{\"apps\":{\"keepbird\":{\"version\":\"2.6\",\"url\":\"https://github.com/yohannzapata/keepbird/releases/download/v2.6/Keepbird-Setup.exe\",\"size\":36502528,\"sha256\":\"4e05157e2eacbdf15153009ddcfc4d3fb6df03c46839dee5647ac7243b0f4d2e\",\"notes\":\"Photos, videos, files and links of a chat in one place\"}}}",
+ "sig": "B11Nrwca49sh5XpoDxDOA4Sxk9gs7djJX7e3r57pTt6SWI/y2iD0gDF1N1vfd6QsQ57BYihF/usSehom5+MnDQ=="
 }
