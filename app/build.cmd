@@ -1,5 +1,5 @@
 @echo off
-rem Builds "Keepbird Setup.exe" (next to the chat-saver folder) with the compiler that comes with Windows.
+rem Builds "Keepbird Setup.exe" (next to the keepbird folder) with the compiler that comes with Windows.
 rem Needs Node.js on this PC: its node.exe goes inside the setup file.
 setlocal
 set "A=%~dp0"
@@ -16,6 +16,8 @@ if not defined NODE echo Node.js not found& exit /b 1
 powershell -NoProfile -Command "$i=[IO.File]::OpenRead($env:NODE);$o=[IO.File]::Create($env:T+'\node.gz');$g=New-Object IO.Compression.GZipStream($o,[IO.Compression.CompressionLevel]::Optimal);$i.CopyTo($g);$g.Close();$i.Close()" || exit /b 1
 set "R="/res:%T%\app.exe,Keepbird.exe" "/res:%T%\node.gz,node.exe" "/res:%T%\uninstall.exe,Uninstall.exe" "/res:%A%icon.png,icon" "/res:%A%icon.png,chat-saver\app\icon.png""
 for %%F in (Microsoft.Web.WebView2.Core.dll Microsoft.Web.WebView2.WinForms.dll WebView2Loader.dll WebView2-LICENSE.txt) do call set "R=%%R%% "/res:%A%lib\%%F,%%F""
-for %%F in (chat-saver.js reader.js bundle.js updater.js viewer\app.html viewer\app.css viewer\app.js viewer\paper.css viewer\lib.js) do call set "R=%%R%% "/res:%M%\%%F,chat-saver\%%F""
+rem Inside an installed copy the folder and main file keep their first names, so old versions can update.
+set "R=%R% "/res:%M%\keepbird.js,chat-saver\chat-saver.js""
+for %%F in (reader.js bundle.js updater.js viewer\app.html viewer\app.css viewer\app.js viewer\paper.css viewer\lib.js) do call set "R=%%R%% "/res:%M%\%%F,chat-saver\%%F""
 "%CSC%" %OPT% /r:System.Management.dll /r:Microsoft.CSharp.dll "/out:%OUT%" %R% "%A%Setup.cs" || exit /b 1
 echo Built: %OUT%

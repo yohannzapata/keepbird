@@ -1,7 +1,7 @@
 /*
  * Keepbird — page reader.
  *
- * Injected by chat-saver.js into an isolated world of the Messenger tab (the
+ * Injected by keepbird.js into an isolated world of the Messenger tab (the
  * page's own scripts can't see it). It reads the messages Messenger has
  * rendered, gives each one a stable ID, and sends new ones to the program,
  * which saves them to disk immediately. It talks only to the local program:

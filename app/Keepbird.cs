@@ -1,8 +1,8 @@
-﻿// Keepbird, the Windows app. It starts the saver (chat-saver\chat-saver.js) without a
+﻿// Keepbird, the Windows app. It starts the saver (keepbird.js) without a
 // console, shows the saved chats and Messenger in one window, and stays as a small icon by
 // the clock. Installed by "Keepbird Setup.exe": then node.exe sits next to it, and the
 // saved chats and sign-in are kept in %LOCALAPPDATA%\Keepbird.
-// Rebuild: chat-saver\app\build.cmd
+// Rebuild: keepbird\app\build.cmd
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
