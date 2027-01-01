@@ -1,0 +1,17 @@
+# Everything stays out unless it is named here, so chats, sign-ins and the
+# update key can't be uploaded by accident.
+/*
+!/.gitignore
+!/.gitattributes
+!/README.md
+!/THIRD-PARTY.md
+!/updates.json
+!/*.js
+!/viewer/
+!/app/
+!/docs/
+
+*.pem
+*.data
+*.exe
+*.log
