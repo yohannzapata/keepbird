@@ -297,12 +297,10 @@
         if (im) { const s = Math.min(1, Math.min(S.imageSize, inner) / im.width); imgs.push({ im, w: Math.round(im.width * s), h: Math.round(im.height * s) }); }
       }
       const meta = [S.msgDate && m.ts != null ? fmtDate(m.ts, S.dateFmt) : '', timeFor(m)].filter(Boolean).join(' · ');
-      let bw = Math.max(tx.width, ...imgs.map((i) => i.w), m.video && S.images ? 60 : 0);
-      let bh = py * 2 + tx.lines.length * lh + imgs.reduce((a, i) => a + i.h + 6, 0) + (m.video && S.images ? lh : 0);
-      if (!m.text && !imgs.length && !(m.video && S.images)) bh = py * 2 + lh;
-      const mediaOnly = !m.text && imgs.length > 0 && !(m.video && S.images);
-      if (mediaOnly) bh -= py * 2;
-      blocks.push({ t: 'msg', m, p, tx, rep, imgs, meta, label, mediaOnly, bw: mediaOnly ? bw : bw + px * 2, bh, tight, h: (tight ? gap / 4 : gap) + (label ? 18 : 0) + (rep ? rep.h : 0) + bh + (meta ? 16 : 0) });
+      const vid = m.video && S.images, bare = imgs.length && !m.text && !vid; // only pictures: no bubble
+      const mh = imgs.reduce((a, i) => a + i.h + 6, 0), bw = Math.max(tx.width, vid ? 60 : 0) + px * 2;
+      const bh = mh + (bare ? 0 : py * 2 + (tx.lines.length * lh + (vid ? lh : 0) || lh));
+      blocks.push({ t: 'msg', m, p, tx, rep, imgs, meta, label, bare, mh, bw, bh, tight, h: (tight ? gap / 4 : gap) + (label ? 18 : 0) + (rep ? rep.h : 0) + bh + (meta ? 16 : 0) });
       prev = m;
     }
 
@@ -337,13 +335,13 @@
             if (r.im) { g.save(); g.globalAlpha = 0.5; g.beginPath(); g.roundRect(left(r.w), ty + 20, r.w, r.ih, 16); g.clip(); g.drawImage(r.im, left(r.w), ty + 20, r.w, r.ih); g.restore(); }
             ty += r.h;
           }
-          if (!b.mediaOnly) { g.fillStyle = b.p.bubble; g.beginPath(); g.roundRect(x, ty, b.bw, b.bh, 18); g.fill(); }
-          let cy = ty + (b.mediaOnly ? 0 : py);
+          let cy = ty;
+          for (const i of b.imgs) { const ixi = b.m.mine ? W - PAD - i.w : PAD; g.save(); g.beginPath(); g.roundRect(ixi, cy, i.w, i.h, 10); g.clip(); g.drawImage(i.im, ixi, cy, i.w, i.h); g.restore(); cy += i.h + 6; }
+          if (!b.bare) { g.fillStyle = b.p.bubble; g.beginPath(); g.roundRect(x, cy, b.bw, b.bh - b.mh, 18); g.fill(); cy += py; }
           g.textBaseline = 'top';
-          for (const i of b.imgs) { const ixi = !b.mediaOnly ? x + px : b.m.mine ? x + b.bw - i.w : x; g.save(); g.beginPath(); g.roundRect(ixi, cy, i.w, i.h, 10); g.clip(); g.drawImage(i.im, ixi, cy, i.w, i.h); g.restore(); cy += i.h + 6; }
           if (b.m.video && S.images) { g.fillStyle = b.p.text; g.font = font(400, fs - 2); g.fillText('▶ video', x + px, cy); cy += lh; }
           drawLines(g, b.tx.lines, x + px, cy, lh, b.p.text, 1);
-          if (b.meta) { g.fillStyle = mut; g.font = font(400, 11); g.textAlign = b.m.mine ? 'right' : 'left'; g.fillText(b.meta, b.m.mine ? x + b.bw - 8 : x + 8, ty + b.bh + 3); g.textAlign = 'left'; }
+          if (b.meta) { g.fillStyle = mut; g.font = font(400, 11); g.textAlign = b.m.mine ? 'right' : 'left'; g.fillText(b.meta, b.m.mine ? W - PAD - 8 : x + 8, ty + b.bh + 3); g.textAlign = 'left'; }
         }
       }
       if (S.pageNums) { g.fillStyle = mut; g.font = font(400, 11); g.textAlign = 'center'; g.textBaseline = 'alphabetic'; g.fillText(`${pi + 1} / ${pages.length}`, W / 2, PH - 16); g.textAlign = 'left'; }
@@ -419,23 +417,24 @@
       if (rep) { const h = mk('div', 'rep'); h.append(arrow(), mk('span', '', replied(m))); wrap.append(h); }
       else if (named(m) && !same) wrap.append(mk('div', 'who', m.sender));
       const pics = o.images && ((m.images && m.images.length) || m.video);
-      const b = mk('div', 'bubble' + (pics && !m.text ? ' media' : ''));
+      const b = mk('div', 'bubble'), pb = mk('div', 'bubble media'); // pictures stand on their own, next to the text bubble
       b.style.background = p.bubble; b.style.color = p.text;
-      let body = b;
+      const own = pics ? (m.text ? [pb, b] : [pb]) : [b];
+      let body = own[0];
       if (rep && (m.quote || (m.reply.image && o.images))) { // the message it answers, faded, tucked behind
         const q = mk('div', 'orig' + (m.quote ? '' : ' pic') + (m.reply.file ? ' file' : ''));
         if (m.quote) { const t = mk('div'); withMarks(m.quote, t, mark); q.append(t); if (m.reply.file) q.append(clip()); } else { const i = mk('img'); i.loading = 'lazy'; i.alt = 'photo it replies to'; i.src = imgSrc(m.reply.image); q.append(i); }
         if (live && m.reply.uid) { q.title = 'Go to this message'; q.classList.add('go'); q.onclick = () => { const i = visible().findIndex((x) => x.uid === m.reply.uid); if (i >= 0) { const e = toIndex(i, 'center'); if (e) e.classList.add('hit'); } }; }
-        body = mk('div', 'pair'); body.append(q, b);
-      }
+        body = mk('div', 'pair'); body.append(q, ...own);
+      } else if (own.length > 1) { body = mk('div', 'pair'); body.append(...own); }
       if (o.images) {
-        for (const u of m.images || []) { const i = mk('img'); i.loading = 'lazy'; i.alt = 'image'; i.src = imgSrc(u); b.append(i); }
-        if (m.video) b.append(mk('div', 'vid', '▶ video'));
+        for (const u of m.images || []) { const i = mk('img'); i.loading = 'lazy'; i.alt = 'image'; i.src = imgSrc(u); pb.append(i); }
+        if (m.video) pb.append(mk('div', 'vid', '▶ video'));
       }
       if (m.text) { const t = mk('div'); withMarks(m.text, t, mark); b.append(t); }
       if (live && m.text && !m.reply && !(m.images || []).length && emoji.test(m.text)) b.classList.add('big');
       if (live && !m.mine) { const line = mk('div', 'line'); line.append(avatar(isGroup || !me ? { key: '', title: m.sender, pics: 0 } : me), body); wrap.append(line); } else wrap.append(body);
-      if (live && m.ts != null) b.title = when(m.ts);
+      if (live && m.ts != null) for (const e of own) e.title = when(m.ts);
       lastRow = wrap;
       const tm = m.ts != null && o.time && (m.exact || S.approx) ? fmtTime(m.ts, S.timeFmt) : '';
       const meta = live ? '' : [o.msgDate && m.ts != null ? fmtDate(m.ts, o.dateFmt) : '', tm].filter(Boolean).join(' · ');
@@ -478,12 +477,17 @@
   }, { passive: true });
   function toIndex(i, block) {
     const list = visible(); if (!list[i]) return;
+    stuck = false;
     if (i < win[0] || i >= win[1]) { winStart = Math.max(0, i - PAGE / 2); render(); }
     const e = $(`[data-uid="${CSS.escape(list[i].uid)}"]`, $('#paper'));
     $$('.hit').forEach((x) => x.classList.remove('hit'));
     if (e) { e.scrollIntoView({ block }); return e; }
   }
-  const toEnd = () => { const s = $('.stage'); s.scrollTop = part != null ? 0 : s.scrollHeight; };
+  const toEnd = () => { const s = $('.stage'); s.scrollTop = part != null ? 0 : s.scrollHeight; stuck = part == null; };
+  // Pictures that load a moment later push the newest message down: follow it until you scroll.
+  let stuck = false;
+  for (const e of ['wheel', 'pointerdown', 'keydown', 'touchstart']) $('.stage').addEventListener(e, () => { stuck = false; }, { passive: true });
+  $('.stage').addEventListener('load', () => { if (stuck) $('.stage').scrollTop = $('.stage').scrollHeight; }, true);
   function redraw() { // after changing what's shown
     winStart = null; render(); toEnd(); drawParts(); drawHits();
   }

@@ -89,7 +89,7 @@ nav svg{width:24px;height:24px}nav .gap{flex:1}
 .stage.live .msg.tight{margin-top:2px}
 .stage.live .bubble{background:var(--in)!important;color:var(--ink)!important;border-radius:18px;padding:8px 12px;max-width:min(564px,75%)}
 .stage.live .mine .bubble{background:var(--acc)!important;color:#fff!important}
-.stage.live .bubble.media{background:none!important;padding:0}
+.stage.live .bubble.media{background:none!important;padding:0;max-width:min(var(--imgw),75%)}
 .stage.live .dateline{font-size:12px;line-height:16px;font-weight:500;color:var(--mut);padding:16px 0 8px;margin:0}
 .stage.live .sys{font-style:normal;font-size:12px;color:var(--mut)}.stage.live .who{font-size:12px;font-weight:400;color:var(--mut);margin:0 12px 2px}.stage.live .meta{font-size:11px;color:var(--mut)}
 .stage .more{display:block;margin:12px auto;height:32px;padding:0 14px;border-radius:16px;background:#e4e6eb;color:#050505;font-size:13px;font-weight:600}.stage.live .more{background:var(--soft);color:var(--ink)}
