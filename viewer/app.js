@@ -157,6 +157,13 @@
     return c.toDataURL(png ? 'image/png' : 'image/jpeg', 0.86);
   }
 
+  // "Ana replied to Ben", as Messenger writes it
+  const isYou = (n) => /^you$/i.test(n || '');
+  function replied(m) {
+    const t = m.reply.to, self = t && (t === m.sender || /^(yourself|themsel(f|ves)|himself|herself)$/i.test(t));
+    return `${m.mine ? 'You' : m.sender} replied${!t ? '' : self ? (m.mine ? ' to yourself' : ' to themself') : ` to ${isYou(t) ? 'you' : t}`}`;
+  }
+  const quoted = (m) => (m.reply && (m.quote || m.reply.image) ? `(replying to${m.reply.to ? ' ' + m.reply.to : ''}: ${m.quote || 'a photo'})` : '');
   const attach = (m) => [...(m.images || []).map(() => '[image]'), m.video ? '[video]' : ''].filter(Boolean).join(' ');
   const enc = new TextEncoder();
   const bytes = (t, bom) => enc.encode((bom ? '\ufeff' : '') + t);
@@ -167,7 +174,7 @@
       const rows = [csvRow(['Date', 'Time', 'Time is exact', 'Sender', 'Message', 'Reply to', 'Attachments'])];
       for (const m of list) {
         rows.push(csvRow([m.ts != null ? fmtDate(m.ts, 'iso') : '', m.ts != null ? fmtTime(m.ts, '24') : '', m.exact ? 'yes' : 'no',
-          m.system ? 'system' : m.sender, (m.text || ''), (m.quote || ''), attach(m)]));
+          m.system ? 'system' : m.sender, (m.text || ''), (m.quote || (m.reply && m.reply.image ? 'a photo' : '')), attach(m)]));
       }
       return [{ ext: '.csv', data: bytes(rows.join('\r\n'), true) }];
     }
@@ -178,7 +185,7 @@
         const dk = m.ts != null ? dayKey(m.ts) : null;
         if (S.dateLine && dk && dk !== day) { out += `\r\n--- ${fmtDate(m.ts, S.dateFmt)} ---\r\n`; day = dk; }
         const stamp = [S.msgDate && m.ts != null ? fmtDate(m.ts, S.dateFmt) : '', timeFor(m)].filter(Boolean).join(' ');
-        const body = [(m.quote || '') ? `(replying to: ${(m.quote || '')})` : '', (m.text || ''), S.images ? attach(m) : ''].filter(Boolean).join(' ');
+        const body = [quoted(m), (m.text || ''), S.images ? attach(m) : ''].filter(Boolean).join(' ');
         out += m.system ? `* ${(m.text || '')}\r\n` : `${stamp ? '[' + stamp + '] ' : ''}${m.sender}: ${body}\r\n`;
       }
       return [{ ext: '.txt', data: bytes(out, true) }];
@@ -188,7 +195,7 @@
         title: S.title || job.title, part: label || undefined, exportedAt: new Date().toISOString(), source: job.url,
         messages: list.map((m) => ({
           timestamp: m.ts != null ? new Date(m.ts).toISOString() : null, timeIsExact: !!m.exact, sender: m.system ? null : m.sender,
-          system: !!m.system, text: (m.text || ''), replyTo: (m.quote || '') || null, images: S.images ? (m.images || []).length : 0, video: !!m.video,
+          system: !!m.system, text: (m.text || ''), replyTo: (m.quote || '') || null, replyToSender: (m.reply && m.reply.to) || null, images: S.images ? (m.images || []).length : 0, video: !!m.video,
         })),
       };
       return [{ ext: '.json', data: bytes(JSON.stringify(data, null, 2)) }];
@@ -252,22 +259,26 @@
       if (m.system) { blocks.push({ t: 'sys', h: 30, text: m.text }); prev = null; continue; }
       const p = person(m.sender);
       const tight = prev && prev.sender === m.sender;
-      const label = showName(m) && !tight ? m.sender : '';
+      const label = showName(m) && !tight && !(S.quotes && m.reply) ? m.sender : '';
       const inner = maxBub - px * 2;
       const tx = m.text ? wrap(m.text, inner) : { lines: [], width: 0 };
-      const qt = S.quotes && m.quote ? wrap(m.quote, inner) : null;
+      const rep = S.quotes && m.reply ? { text: replied(m), h: 20 } : null;
+      if (rep) {
+        if (m.quote) { const q = wrap(m.reply.file ? 'Attachment' : m.quote, inner); q.lines = q.lines.slice(0, 3); rep.q = q; rep.w = q.width + px * 2; rep.h += q.lines.length * (lh - 2) + py * 2; }
+        else if (m.reply.image && S.images) { const im = await loadImg(imgSrc(m.reply.image)); if (im) { const s = Math.min(1, 150 / im.width, 150 / im.height); rep.im = im; rep.w = Math.round(im.width * s); rep.ih = Math.round(im.height * s); rep.h += Math.max(20, rep.ih - 16); } }
+      }
       const imgs = [];
       if (S.images) for (const u of m.images || []) {
         const im = await loadImg(imgSrc(u));
         if (im) { const s = Math.min(1, Math.min(S.imageSize, inner) / im.width); imgs.push({ im, w: Math.round(im.width * s), h: Math.round(im.height * s) }); }
       }
       const meta = [S.msgDate && m.ts != null ? fmtDate(m.ts, S.dateFmt) : '', timeFor(m)].filter(Boolean).join(' · ');
-      let bw = Math.max(tx.width, qt ? qt.width + 10 : 0, ...imgs.map((i) => i.w), m.video && S.images ? 60 : 0);
-      let bh = py * 2 + tx.lines.length * lh + (qt ? qt.lines.length * (lh - 4) + 8 : 0) + imgs.reduce((a, i) => a + i.h + 6, 0) + (m.video && S.images ? lh : 0);
-      if (!m.text && !qt && !imgs.length && !(m.video && S.images)) bh = py * 2 + lh;
-      const mediaOnly = !m.text && !qt && imgs.length > 0 && !(m.video && S.images);
+      let bw = Math.max(tx.width, ...imgs.map((i) => i.w), m.video && S.images ? 60 : 0);
+      let bh = py * 2 + tx.lines.length * lh + imgs.reduce((a, i) => a + i.h + 6, 0) + (m.video && S.images ? lh : 0);
+      if (!m.text && !imgs.length && !(m.video && S.images)) bh = py * 2 + lh;
+      const mediaOnly = !m.text && imgs.length > 0 && !(m.video && S.images);
       if (mediaOnly) bh -= py * 2;
-      blocks.push({ t: 'msg', m, p, tx, qt, imgs, meta, label, mediaOnly, bw: mediaOnly ? bw : bw + px * 2, bh, tight, h: (tight ? gap / 4 : gap) + (label ? 18 : 0) + bh + (meta ? 16 : 0) });
+      blocks.push({ t: 'msg', m, p, tx, rep, imgs, meta, label, mediaOnly, bw: mediaOnly ? bw : bw + px * 2, bh, tight, h: (tight ? gap / 4 : gap) + (label ? 18 : 0) + (rep ? rep.h : 0) + bh + (meta ? 16 : 0) });
       prev = m;
     }
 
@@ -295,13 +306,16 @@
           let ty = top;
           const x = b.m.mine ? W - PAD - b.bw : PAD;
           if (b.label) { g.fillStyle = mut; g.font = font(600, 12); g.textBaseline = 'top'; g.fillText(b.label, x + 8, ty); ty += 18; }
+          if (b.rep) {
+            const r = b.rep, left = (w) => (b.m.mine ? W - PAD - w : PAD); g.font = font(400, 12); g.textBaseline = 'top'; g.fillStyle = mut;
+            g.fillText('\u21a9 ' + r.text, left(g.measureText('\u21a9 ' + r.text).width + 8) + (b.m.mine ? 0 : 8), ty + 2);
+            if (r.q) { g.fillStyle = dark ? '#303134' : '#f0f2f5'; g.beginPath(); g.roundRect(left(r.w), ty + 20, r.w, r.h - 20 + 18, 18); g.fill(); drawLines(g, r.q.lines, left(r.w) + px, ty + 20 + py, lh - 2, mut, 1); }
+            if (r.im) { g.save(); g.globalAlpha = 0.5; g.beginPath(); g.roundRect(left(r.w), ty + 20, r.w, r.ih, 16); g.clip(); g.drawImage(r.im, left(r.w), ty + 20, r.w, r.ih); g.restore(); }
+            ty += r.h;
+          }
           if (!b.mediaOnly) { g.fillStyle = b.p.bubble; g.beginPath(); g.roundRect(x, ty, b.bw, b.bh, 18); g.fill(); }
           let cy = ty + (b.mediaOnly ? 0 : py);
           g.textBaseline = 'top';
-          if (b.qt) {
-            g.fillStyle = 'rgba(128,128,128,.7)'; g.fillRect(x + px, cy, 3, b.qt.lines.length * (lh - 4));
-            g.globalAlpha = 0.8; drawLines(g, b.qt.lines, x + px + 10, cy, lh - 4, b.p.text, 0.9); g.globalAlpha = 1; cy += b.qt.lines.length * (lh - 4) + 8;
-          }
           for (const i of b.imgs) { const ixi = !b.mediaOnly ? x + px : b.m.mine ? x + b.bw - i.w : x; g.save(); g.beginPath(); g.roundRect(ixi, cy, i.w, i.h, 10); g.clip(); g.drawImage(i.im, ixi, cy, i.w, i.h); g.restore(); cy += i.h + 6; }
           if (b.m.video && S.images) { g.fillStyle = b.p.text; g.font = font(400, fs - 2); g.fillText('▶ video', x + px, cy); cy += lh; }
           drawLines(g, b.tx.lines, x + px, cy, lh, b.p.text, 1);
@@ -328,6 +342,9 @@
 
 
   /* ---------- drawing messages ---------- */
+  const shape = (d) => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), x = document.createElementNS('http://www.w3.org/2000/svg', 'path'); s.setAttribute('viewBox', '0 0 24 24'); x.setAttribute('d', d); s.append(x); return s; }; // drawn in place, so exported pages have it too
+  const arrow = () => shape('M10.500 4.300v4.200C17.500 8.700 21.500 12.700 22 20c-2.300-3.600-5.700-5.300-11.500-5.300v4.200c0 .9-1 1.300-1.600.7L2.300 12.700a1.500 1.500 0 0 1 0-2.100L8.900 3.600c.6-.6 1.600-.2 1.600.7z');
+  const clip = () => shape('M16.500 6v11.500a4 4 0 0 1-8 0V5a2.500 2.500 0 0 1 5 0v10.500a1 1 0 0 1-2 0V6H10v9.500a2.500 2.500 0 0 0 5 0V5a4 4 0 0 0-8 0v12.500a5.500 5.500 0 0 0 11 0V6z');
   const PAGE = 1500; // drawing everything at once would freeze the window
   function withMarks(text, parent, mark) {
     if (!mark) { parent.append(text); return; }
@@ -372,21 +389,28 @@
       } else if (o.dateLine && dk && dk !== prevDay) { paper.append(mk('div', 'dateline', fmtDate(m.ts, o.dateFmt))); prev = null; }
       if (dk) prevDay = dk;
       if (m.system) { const e = mk('div', 'sys'); e.dataset.uid = m.uid; withMarks(m.text || '', e, mark); paper.append(e); prev = null; continue; }
-      const p = person(m.sender), same = prev && prev.sender === m.sender;
+      const p = person(m.sender), rep = o.quotes && m.reply, same = prev && prev.sender === m.sender && !rep;
       const wrap = mk('div', 'msg' + (m.mine ? ' mine' : '') + (same ? ' tight' : ''));
       if (live && same && lastRow) lastRow.classList.add('joined');
-      if (named(m) && !same) wrap.append(mk('div', 'who', m.sender));
+      if (rep) { const h = mk('div', 'rep'); h.append(arrow(), mk('span', '', replied(m))); wrap.append(h); }
+      else if (named(m) && !same) wrap.append(mk('div', 'who', m.sender));
       const pics = o.images && ((m.images && m.images.length) || m.video);
-      const b = mk('div', 'bubble' + (pics && !m.text && !(o.quotes && m.quote) ? ' media' : ''));
+      const b = mk('div', 'bubble' + (pics && !m.text ? ' media' : ''));
       b.style.background = p.bubble; b.style.color = p.text;
-      if (o.quotes && m.quote) { const q = mk('div', 'quote'); withMarks(m.quote, q, mark); b.append(q); }
+      let body = b;
+      if (rep && (m.quote || (m.reply.image && o.images))) { // the message it answers, faded, tucked behind
+        const q = mk('div', 'orig' + (m.quote ? '' : ' pic') + (m.reply.file ? ' file' : ''));
+        if (m.quote) { const t = mk('div'); withMarks(m.quote, t, mark); q.append(t); if (m.reply.file) q.append(clip()); } else { const i = mk('img'); i.loading = 'lazy'; i.alt = 'photo it replies to'; i.src = imgSrc(m.reply.image); q.append(i); }
+        if (live && m.reply.uid) { q.title = 'Go to this message'; q.classList.add('go'); q.onclick = () => { const i = visible().findIndex((x) => x.uid === m.reply.uid); if (i >= 0) { const e = toIndex(i, 'center'); if (e) e.classList.add('hit'); } }; }
+        body = mk('div', 'pair'); body.append(q, b);
+      }
       if (o.images) {
         for (const u of m.images || []) { const i = mk('img'); i.loading = 'lazy'; i.alt = 'image'; i.src = imgSrc(u); b.append(i); }
         if (m.video) b.append(mk('div', 'vid', '▶ video'));
       }
       if (m.text) { const t = mk('div'); withMarks(m.text, t, mark); b.append(t); }
-      if (live && m.text && !m.quote && !(m.images || []).length && emoji.test(m.text)) b.classList.add('big');
-      if (live && !m.mine) { const line = mk('div', 'line'); line.append(avatar(isGroup || !me ? { key: '', title: m.sender, pics: 0 } : me), b); wrap.append(line); } else wrap.append(b);
+      if (live && m.text && !m.reply && !(m.images || []).length && emoji.test(m.text)) b.classList.add('big');
+      if (live && !m.mine) { const line = mk('div', 'line'); line.append(avatar(isGroup || !me ? { key: '', title: m.sender, pics: 0 } : me), body); wrap.append(line); } else wrap.append(body);
       if (live && m.ts != null) b.title = when(m.ts);
       lastRow = wrap;
       const tm = m.ts != null && o.time && (m.exact || S.approx) ? fmtTime(m.ts, S.timeFmt) : '';
@@ -476,7 +500,7 @@
   // Pictures go inside HTML, PDF and PNG files. Only the ones for this part are loaded.
   async function loadImages(list, note) {
     if (!S.images) return;
-    const queue = [...new Set(list.flatMap((m) => m.images || []))].filter((u) => !imgCache.has(u)), all = queue.length; let done = 0;
+    const queue = [...new Set(list.flatMap((m) => (m.images || []).concat((m.reply && m.reply.image) || [])))].filter((u) => !imgCache.has(u)), all = queue.length; let done = 0;
     const work = async () => { while (queue.length) { const u = queue.shift(); try { imgCache.set(u, await toDataUrl(u)); } catch { /* picture missing */ } done++; if (done % 10 === 0) busy(`${note}Loading pictures, ${num(done)} of ${num(all)}…`); } };
     await Promise.all([work(), work(), work(), work()]);
   }

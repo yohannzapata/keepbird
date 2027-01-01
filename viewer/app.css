@@ -76,7 +76,9 @@ nav svg{width:24px;height:24px}nav .gap{flex:1}
 .stage.live .tight:not(.mine) .bubble{border-top-left-radius:4px}.stage.live .joined:not(.mine) .bubble{border-bottom-left-radius:4px}
 .stage.live .tight.mine .bubble{border-top-right-radius:4px}.stage.live .joined.mine .bubble{border-bottom-right-radius:4px}
 .stage.live .bubble.big{background:none!important;font-size:32px;line-height:40px;padding:0 4px}
-.stage.live .bubble.media img{border-radius:18px}.stage.live .quote{border:0;background:rgba(0,0,0,.2);border-radius:12px;padding:6px 10px;font-size:13px;line-height:18px}
+.stage.live .bubble.media img{border-radius:18px}
+.stage.live .rep{font-size:12px;line-height:16px;color:var(--mut);margin:6px 0 4px 2px}.stage.live .mine .rep{margin:6px 2px 4px 0}.stage.live .msg:not(.mine) .rep{margin-left:38px}
+.stage.live .orig{max-width:min(564px,75%);border-radius:18px;background:#2b2c2e;color:var(--mut)}.stage.live .orig:not(.pic){padding:8px 12px 26px}.stage.live .orig.go{cursor:pointer}.stage.live .orig.go:hover{background:#333437}
 
 #chat:has(~#panel:not([hidden])) #update span{display:none}
 
