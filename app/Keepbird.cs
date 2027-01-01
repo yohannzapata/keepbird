@@ -2,7 +2,7 @@
 // console, shows the saved chats and Messenger in one window, and stays as a small icon by
 // the clock. Installed by "Keepbird Setup.exe": then node.exe sits next to it, and the
 // saved chats and sign-in are kept in %LOCALAPPDATA%\Keepbird.
-// Rebuild: keepbird\app\build.cmd
+// Rebuild: app\build.cmd
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
