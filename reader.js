@@ -293,11 +293,20 @@
     // "Edited" above the message, or behind "Ana replied to Ben"
     const edited = lines.filter((l) => /^edited$/i.test(l)).length > (/^edited$/im.test(text) ? 1 : 0) || lines.some((l) => / replied to .{1,80}·\s*edited$/i.test(l));
     const mine = /^you$/i.test(sender);
+    // A message that answers a video has a small copy of that video above it. That's not its own video.
+    const films = [...item.querySelectorAll("video")], isFilm = /^(one|\d+) videos? attached/i.test(text), small = (v) => { const h = v.getBoundingClientRect().height; return h > 0 && h <= 110; };
+    let film = null, asked = null;
+    if (films.length) {
+      if (!to && !(small(films[0]) && text && !isFilm)) film = films[0];
+      else if (isFilm) { film = films.length > 1 ? films[films.length - 1] : small(films[0]) ? null : films[0]; asked = films.find((v) => v !== film) || null; }
+      else if (labelled || small(films[0])) asked = films[0];
+      else film = films[0];
+    }
     return {
       kind: "message", sender: mine ? "You" : sender || st.title, mine, text, quote, to,
       // replying to a photo: the small first picture is the photo it answers
       qi: to && !quote && media.images.length > (text && !/^(one|\d+) .{1,40} attached(\.?$|, )/i.test(text) ? 0 : 1) ? 1 : 0,
-      images: media.images, video: media.video, ts, labelled, edited,
+      images: media.images, video: !!film, film, asked, ts, labelled, edited,
     };
   }
 
@@ -357,6 +366,9 @@
       const seen = grp.rows.filter((r) => reached(r.el));
       if (seen.length && n > 0 && n < groups.length - 1 && (grp.late || grp.rough) && due("minute " + grp.g)) waiting++;
       for (const r of seen) if (r.kind === "message" && /^(one|\d+) .{1,40} attached/i.test(r.text || "") && !/^(one|\d+) (audio|voice|file)/i.test(r.text) && !r.images.length && !r.video && due(grp.g + r.text + grp.rows.indexOf(r))) waiting++;
+      // an answer without what it answers: that picture or video is still coming
+      const halfAnswer = (r) => r.kind === "message" && r.to && !r.quote && !r.qi && !r.asked;
+      for (const r of seen) if (halfAnswer(r) && due("answer " + grp.g + r.text + grp.rows.indexOf(r))) waiting++;
       if (grp.late) return;
       const counts = new Map(); let news = false;
       for (const r of grp.rows) {
@@ -370,7 +382,7 @@
         if (before.has(r.id)) knownBefore++;
         if (st.known.has(r.id)) known++; else news = true;
         // a video that isn't saved yet
-        r.needs = r.kind === "message" && r.video && (!st.known.has(r.id) || st.bare.has(r.id)) && !st.gaveUp.has(r.id);
+        r.needs = r.kind === "message" && (r.video || r.asked) && (!st.known.has(r.id) || st.bare.has(r.id)) && !st.gaveUp.has(r.id);
       }
       // All of this minute is on the page when something older and something newer is too.
       const whole = (n > 0 || atStart) && n < groups.length - 1 && !grp.rough;
@@ -380,7 +392,7 @@
       if (!news && !whole && !grp.rows.some((r) => r.needs)) return;
       st.checked.set(grp.g, sum);
       out.push({ ts: grp.rows[0].ts, whole, next, rows: grp.rows });
-      for (const r of grp.rows) st.known.add(r.id);
+      for (const r of grp.rows) { st.known.add(r.id); if (halfAnswer(r)) st.bare.add(r.id); }
     });
     if (st.running && st.phase === "down") { if (maxTs != null && (st.at == null || maxTs > st.at)) st.at = maxTs; }
     else if (minTs != null && st.running && (st.at == null || minTs < st.at)) st.at = minTs;
@@ -401,9 +413,8 @@
     c.width = Math.max(1, Math.round(v.videoWidth * k)); c.height = Math.max(1, Math.round(v.videoHeight * k));
     try { c.getContext("2d").drawImage(v, 0, 0, c.width, c.height); return c.toDataURL("image/jpeg", 0.82); } catch { return null; } // another site's video may not be copied
   };
-  async function videoPicture(el) {
-    const back = [...el.querySelectorAll("*")].map((e) => [e, /url\(["']?((?:https|blob|data):[^"')]+)/.exec(getComputedStyle(e).backgroundImage || "")]).find(([e, m]) => m && e.getBoundingClientRect().width >= 64);
-    const v = el.querySelector("video");
+  async function videoPicture(el, v, alone) {
+    const back = alone ? null : [...el.querySelectorAll("*")].map((e) => [e, /url\(["']?((?:https|blob|data):[^"')]+)/.exec(getComputedStyle(e).backgroundImage || "")]).find(([e, m]) => m && e.getBoundingClientRect().width >= 64);
     if (v && /^(https?|blob|data):/.test(v.poster)) return v.poster;
     if (back) return back[1][1];
     if (!v) return null;
@@ -444,16 +455,22 @@
   async function save(minutes) {
     const chat = st.chat, title = st.title, url = location.href, last = st.lastSave || Promise.resolve(); // reading photos takes a moment, and the chat may change meanwhile
     const ready = Promise.all(minutes.map(async (m) => ({ ts: m.ts, whole: m.whole, next: m.next, rows: await Promise.all(m.rows.map(async (r) => {
-      let images = r.images || [], thumb = false;
-      if (r.needs && !st.filming.has(r.id)) {
+      let images = r.images || [], thumb = false, qi = r.qi || 0;
+      const needs = r.needs && !st.filming.has(r.id);
+      if (needs && r.asked) { // the video it answers: only a picture of it
+        const u = await videoPicture(r.el, r.asked, true).catch(() => null);
+        if (u) { images = [u, ...images]; qi = 1; }
+        if (!r.video && chat === st.chat) st.gaveUp.add(r.id);
+      }
+      if (needs && r.video) {
         st.filming.add(r.id);
-        r.clip = true; const v = r.el.querySelector("video"); r.src = (v && (v.currentSrc || v.src || (v.querySelector("source") || {}).src)) || ""; // now: Messenger may reuse this row for another message
-        const u = images.length ? null : await videoPicture(r.el).catch(() => null);
-        if (u) { images = [u]; thumb = true; }
+        r.clip = true; const v = r.film; r.src = (v && (v.currentSrc || v.src || (v.querySelector("source") || {}).src)) || ""; // now: Messenger may reuse this row for another message
+        const u = images.length > qi ? null : await videoPicture(r.el, v, !!r.asked || !!r.to).catch(() => null);
+        if (u) { images = [...images, u]; thumb = !qi; }
       }
       images = await Promise.all(images.map((u) => (/^blob:/.test(u) ? blobToDataUrl(u) : u)));
       return { id: r.id, ts: r.ts, exact: r.exact, sender: r.kind === "system" ? "" : r.sender, mine: !!r.mine, labelled: !!r.labelled, text: r.text || "", quote: r.quote || "",
-        images, thumb, video: !!r.video, system: r.kind === "system", to: r.to || "", qi: r.qi || 0, edited: !!r.edited };
+        images, thumb, video: !!r.video, system: r.kind === "system", to: r.to || "", qi, qv: !!r.asked, edited: !!r.edited };
     })) })));
     st.lastSave = (async () => { const list = await ready; await last; await send({ type: "save", chat, title, url, minutes: list }); })();
     const saved = st.lastSave, clip = st.lastClip || Promise.resolve();

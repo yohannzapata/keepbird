@@ -69,7 +69,7 @@ function findChrome() {
 }
 
 // Who a reply is for, and how many of its first pictures belong to the message it answers.
-const replyBits = (m) => ({ ...(typeof m.to === "string" && m.to ? { to: m.to.slice(0, 100) } : {}), ...(m.qi === 1 || (m.qi === 0 && m.images && m.images.length) ? { qi: m.qi } : {}) }); // 0 = surely its own picture
+const replyBits = (m) => ({ ...(typeof m.to === "string" && m.to ? { to: m.to.slice(0, 100) } : {}), ...(m.qi === 1 || (m.qi === 0 && m.images && m.images.length) ? { qi: m.qi } : {}), ...(m.qv ? { qv: true } : {}) }); // qv: it answers a video. // 0 = surely its own picture
 
 // Was it edited, and what did it say before?
 const moreBits = (m) => ({ ...(m.edited ? { edited: true } : {}), ...(Array.isArray(m.was) && m.was.length ? { was: m.was.filter((x) => typeof x === "string").slice(-20) } : {}) });
@@ -125,6 +125,14 @@ function alike(a, b) {
   return (2 * n) / Math.max(1, a.length + b.length - 2);
 }
 const pictures = (r) => (Array.isArray(r.images) ? r.images.filter((u) => typeof u === "string").slice(0, 20) : []);
+// Version 2.8 and older took the video a message answers for its own.
+function ownVideo(m) {
+  if (!m.video || m.system) return;
+  const k = kindOf(m.text), pic = m.images.some((u) => !/\.jpg$/i.test(u));
+  if (k === "Video" || !(k ? k !== "Voice message" && (m.to || m.images.length) : m.text ? m.to || !m.clip : m.to && pic)) return;
+  m.video = false; m.qv = true;
+  if (m.clip) { delete m.clip; if (!k && m.images.length === 1) m.qi = 1; } // the picture was taken from that video
+}
 // How well a saved message fits one on the page. 0: it's another message.
 function fits(m, r, alias) {
   if (!!m.system !== !!r.system) return 0;
@@ -179,6 +187,7 @@ class Archive {
     const repaired = chat.v !== ARCHIVE_VERSION && chat.messages.length > 0;
     if (repaired) this.repair(key, chat);
     chat.v = ARCHIVE_VERSION;
+    chat.messages.forEach(ownVideo);
     chat.index = new Set(chat.messages.map((m) => m.id));
     this.chats.set(key, chat);
     if (repaired || recovered) this.touch(key); // write a clean copy
@@ -309,7 +318,7 @@ class Archive {
         for (const [i, r] of rows.entries()) {
           const m = home.get(i); if (!m || gone.has(s) || !(fits(s, r, alias) > 0)) continue;
           if (born.get(s) === born.get(m)) continue; // both were on the page at the same time once: really sent twice
-          const own = s.images.map((u) => picKey(key, u)), kept = m.images.map((u) => picKey(key, u));
+          const own = s.images.slice(s.qv && s.qi ? 1 : 0).map((u) => picKey(key, u)), kept = m.images.map((u) => picKey(key, u));
           if (own.length && !kept.length) m.images = s.images;
           else if (own.length && !m.video && !own.every((u) => u && kept.includes(u))) continue; // a picture that isn't anywhere else
           if (s.clip && !m.clip) m.clip = s.clip;
@@ -343,9 +352,17 @@ class Archive {
     if (r.video && !m.video) set("video", true);
     if (r.edited && !m.edited) set("edited", true);
     const pics = pictures(r);
-    if (pics.length > m.images.length && !(r.thumb && m.images.length)) { m.images = pics; if (r.qi) m.qi = r.qi; media.enqueue(key, m); did = true; }
+    if (r.qv && !m.qv) set("qv", true);
+    if (r.qv && r.qi && !m.qi && m.images.length && m.images.length === pics.length - 1) { m.images = [pics[0], ...m.images]; m.qi = 1; media.enqueue(key, m); did = true; } // only the video it answers was missing
+    else if (pics.length > m.images.length && !(r.thumb && m.images.length)) { m.images = pics; if (r.qi) m.qi = r.qi; media.enqueue(key, m); did = true; }
     if (r.to && !m.to) { Object.assign(m, replyBits({ ...r, images: m.images })); did = true; }
     return did;
+  }
+
+  // Videos that aren't saved or have no picture, and answers that miss the picture of what they answer.
+  incomplete(chat) {
+    const need = (x) => !x.system && ((x.to && !x.quote && !x.qi) || (x.qv && !x.qi) || ((x.video || kindOf(x.text) === "Video") && (!x.images.length || !x.clip)));
+    return [...chat.messages.filter(need).map((x) => x.id), ...[...(chat.alias || [])].filter(([, x]) => need(x)).map(([id]) => id)];
   }
 
   // Before the first copies are taken out, the chat as it was is kept inside its own file.
@@ -413,14 +430,14 @@ const media = {
     while (this.queue.length) {
       const { key, rec } = this.queue.shift();
       for (let i = 0; i < rec.images.length; i++) {
-        const local = await this.fetchOne(key, rec.id, i, rec.images[i]);
+        const local = await this.fetchOne(key, rec.id, i, rec.images[i], rec.qv && rec.qi);
         if (local) rec.images[i] = local;
       }
       archive.touch(key);
     }
     this.busy = false;
   },
-  async fetchOne(key, id, i, url) {
+  async fetchOne(key, id, i, url, asked) {
     try {
       if (/^media\//.test(url)) return null;
       let buf, type;
@@ -440,7 +457,7 @@ const media = {
       const ext = { "image/png": "png", "image/gif": "gif", "image/webp": "webp", "image/svg+xml": "svg" }[type.split(";")[0]] || "jpg";
       const dir = path.join(MEDIA, safeName(key));
       await fsp.mkdir(dir, { recursive: true });
-      const name = `${safeName(id)}-${i}.${ext}`;
+      const name = `${safeName(id)}-${asked && !i ? "q" : i}.${ext}`;
       await fsp.writeFile(path.join(dir, name), buf);
       return `media/${safeName(key)}/${name}`;
     } catch {
@@ -576,7 +593,7 @@ async function attach(target) {
           oldestTs: chat.messages.reduce((a, x) => (x.ts != null && (a == null || x.ts < a) ? x.ts : a), null),
           newestTs: chat.messages.reduce((a, x) => (x.ts != null && (a == null || x.ts > a) ? x.ts : a), null),
           spans: chat.spans || [],
-          bare: chat.messages.filter((x) => (x.video || kindOf(x.text) === "Video") && (!x.images.length || !x.clip)).map((x) => x.id), // videos that aren't saved, or have no picture
+          bare: archive.incomplete(chat),
         };
       case "save": {
         const { added, gaps, fixed, filled } = archive.add(m.chat, { title: m.title, url: m.url }, Array.isArray(m.minutes) ? m.minutes : []);
@@ -771,12 +788,12 @@ function present(key, messages) {
     const kind = m.system ? "" : kindOf(m.text), detail = kind ? detailOf(m.text) : "", pics = m.images.map((u) => (/^media\//.test(u) ? "/" + u : u)), gif = m.images.some((u) => /\.gif$/i.test(u)) || /\bgif\b/i.test(detail),
       text = !kind ? m.text : kind === "Photo" && !gif ? detail : ""; // a photo can come with words
     // older saves don't say so, but words together with one picture are an answer to that picture
-    const qi = kind && pics.length < 2 ? 0 : m.qi ?? (!m.system && !m.quote && text && pics.length === 1 && !/https?:\/\/|www\./i.test(text) ? 1 : 0), from = m.quote && last.get(m.quote);
+    const qi = kind && pics.length < 2 && !m.qv ? 0 : m.qi ?? (!m.system && !m.quote && text && pics.length === 1 && !/https?:\/\/|www\./i.test(text) ? 1 : 0), from = m.quote && last.get(m.quote);
     const r = { uid: m.id || "m" + out.length, sender: m.sender, mine: m.mine, text, quote: m.quote, images: pics.slice(qi), video: m.video || kind === "Video", clip: m.clip ? "/" + m.clip : "", edited: !!m.edited, was: m.was, system: m.system, ts: m.ts, exact: m.exact };
-    if (kind && !pics.length && !r.video) r.text = [text, (kind === "File" && detail ? detail : gif ? "GIF" : kind) + " (not saved)"].filter(Boolean).join("\n");
+    if (kind && !r.images.length && !r.video) r.text = [text, (kind === "File" && detail ? detail : gif ? "GIF" : kind) + " (not saved)"].filter(Boolean).join("\n");
     if (r.images.length) { const k = kind || seen.get(print(m.images[qi])); r.kind = k === "Sticker" ? k : gif ? "GIF" : k || (/\.webp$/i.test(r.images[0]) ? "Sticker" : "Photo"); }
     else if (kind === "File" || kind === "Voice message") { r.kind = kind; r.file = detail; }
-    if (!m.system && (m.quote || m.to || qi)) r.reply = { to: m.to || (from ? from.sender : ""), uid: from ? from.uid : "", image: qi ? pics[0] : "", file: /^attachment$/i.test(m.quote || "") };
+    if (!m.system && (m.quote || m.to || qi)) r.reply = { to: m.to || (from ? from.sender : ""), uid: from ? from.uid : "", image: qi ? pics[0] : "", film: !!m.qv, file: /^attachment$/i.test(m.quote || "") };
     out.push(r);
     if (text && !m.system) { const s = { sender: m.sender, uid: r.uid }; last.set(text, s); const line = text.split("\n")[0].trim(); if (line !== text) last.set(line, s); }
   }
@@ -1036,7 +1053,10 @@ const store = {
     const L = this.loose(key), had = this.files.get(key), stamp = c.updatedAt; if (!L.json && !L.photos.length && !L.pics.length && !L.older.length) return;
     const { index, runAdded, alias, keptBefore, ...data } = c, dates = new Map(); for (const m of c.messages) for (const u of m.clip ? [...m.images, m.clip] : m.images) dates.set(u.split("/").pop(), m.ts);
     const check = (n) => { if (leaving) throw new Error("Keepbird is turning off."); tick(n); };
-    const add = [{ name: "Messages.txt", pack: true, data: readable(c) }, { name: "chat.json", pack: true, data: Buffer.from(JSON.stringify({ keepbird: 1, ...data })) }], drop = [];
+    const clipsUsed = new Set(c.messages.filter((m) => m.clip).map((m) => m.clip.split("/").pop())), stale = (f) => /-v\.(mp4|webm)$/.test(f) && !clipsUsed.has(f); // videos saved with the wrong message
+    for (const f of L.photos.filter(stale)) await fsp.rm(path.join(L.dir, f), { force: true });
+    L.photos = L.photos.filter((f) => !stale(f));
+    const add = [{ name: "Messages.txt", pack: true, data: readable(c) }, { name: "chat.json", pack: true, data: Buffer.from(JSON.stringify({ keepbird: 1, ...data })) }], drop = had ? [...had.photos].filter(([f]) => stale(f)).map(([, n]) => n) : [];
     for (const f of L.photos) { // "2026-03-01 09.05 - name.jpg", so they're in order when you open it as a folder
       if (had && had.photos.has(f)) continue; const ts = dates.get(f);
       add.push({ name: `photos/${ts ? minuteKey(ts).replace("T", " ").replace(":", ".") + " - " : ""}${f}`, ts, data: () => fsp.readFile(path.join(L.dir, f)) });
@@ -1126,6 +1146,7 @@ function cleanChat(o) {
     if (!m || !s(m.id) || ids.has(m.id)) continue; ids.add(m.id);
     messages.push({ id: m.id, ts: num(m.ts), exact: !!m.exact, sender: s(m.sender), mine: !!m.mine, text: s(m.text), quote: s(m.quote), images: (Array.isArray(m.images) ? m.images : []).map(image).filter(Boolean).slice(0, 20), video: !!m.video, system: !!m.system, ...replyBits(m), ...moreBits(m), ...(m.clip && image(m.clip) && /\.(mp4|webm)$/.test(m.clip) ? { clip: image(m.clip) } : {}) });
   }
+  messages.forEach(ownVideo);
   return { key, title: s(o.title) || key, url: isChatUrl(s(o.url)) ? o.url : "", complete: !!o.complete, syncedTs: num(o.syncedTs), updatedAt: num(o.updatedAt) || 0, messages, v: ARCHIVE_VERSION,
     spans: (Array.isArray(o.spans) ? o.spans : []).filter((x) => x && typeof x === "object").map((x) => ({ from: num(x.from), to: num(x.to) })) };
 }

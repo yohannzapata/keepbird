@@ -187,7 +187,7 @@
     const t = m.reply.to, self = t && (t === m.sender || /^(yourself|themsel(f|ves)|himself|herself)$/i.test(t));
     return `${m.mine ? 'You' : m.sender} replied${!t ? '' : self ? (m.mine ? ' to yourself' : ' to themself') : ` to ${isYou(t) ? 'you' : t}`}`;
   }
-  const quoted = (m) => (m.reply && (m.quote || m.reply.image) ? `(replying to${m.reply.to ? ' ' + m.reply.to : ''}: ${m.quote || 'a photo'})` : '');
+  const quoted = (m) => (m.reply && (m.quote || m.reply.image) ? `(replying to${m.reply.to ? ' ' + m.reply.to : ''}: ${m.quote || (m.reply.film ? 'a video' : 'a photo')})` : '');
   const attach = (m) => [...(m.video ? [] : m.images || []).map(() => '[image]'), m.video ? '[video]' : ''].filter(Boolean).join(' ');
   const enc = new TextEncoder();
   const bytes = (t, bom) => enc.encode((bom ? '\ufeff' : '') + t);
@@ -198,7 +198,7 @@
       const rows = [csvRow(['Date', 'Time', 'Time is exact', 'Sender', 'Message', 'Reply to', 'Attachments'])];
       for (const m of list) {
         rows.push(csvRow([m.ts != null ? fmtDate(m.ts, 'iso') : '', m.ts != null ? fmtTime(m.ts, '24') : '', m.exact ? 'yes' : 'no',
-          m.system ? 'system' : m.sender, (m.text || ''), (m.quote || (m.reply && m.reply.image ? 'a photo' : '')), attach(m)]));
+          m.system ? 'system' : m.sender, (m.text || ''), (m.quote || (m.reply && m.reply.image ? (m.reply.film ? 'a video' : 'a photo') : '')), attach(m)]));
       }
       return [{ ext: '.csv', data: bytes(rows.join('\r\n'), true) }];
     }
@@ -457,7 +457,7 @@
       let body = own[0];
       if (rep && (m.quote || (m.reply.image && o.images))) { // the message it answers, faded, tucked behind
         const q = mk('div', 'orig' + (m.quote ? '' : ' pic') + (m.reply.file ? ' file' : ''));
-        if (m.quote) { const t = mk('div'); withMarks(m.quote, t, mark); q.append(t); if (m.reply.file) q.append(clip()); } else { const i = mk('img'); i.loading = 'lazy'; i.alt = 'photo it replies to'; i.src = imgSrc(m.reply.image); q.append(i); }
+        if (m.quote) { const t = mk('div'); withMarks(m.quote, t, mark); q.append(t); if (m.reply.file) q.append(clip()); } else { const i = mk('img'); i.loading = 'lazy'; i.alt = m.reply.film ? 'video it replies to' : 'photo it replies to'; i.src = imgSrc(m.reply.image); q.append(i); if (m.reply.film) { const s = mk('span', 'play'); s.append(playIcon()); q.append(s); q.classList.add('vid'); } }
         if (live && m.reply.uid) { q.title = 'Go to this message'; q.classList.add('go'); q.onclick = () => { const i = visible().findIndex((x) => x.uid === m.reply.uid); if (i >= 0) { const e = toIndex(i, 'center'); if (e) e.classList.add('hit'); } }; }
         body = mk('div', 'pair'); body.append(q, ...own);
       } else if (own.length > 1) { body = mk('div', 'pair'); body.append(...own); }

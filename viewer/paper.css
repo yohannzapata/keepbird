@@ -19,6 +19,7 @@ html,body{margin:0}
 .orig{max-width:72%;padding:.55em .9em calc(.55em + 18px);margin-bottom:-18px;border-radius:1.2em;background:#f0f2f5;color:#65676b;overflow-wrap:anywhere}.paper.dark .orig{background:#303134;color:#a8abaf}
 .orig>div{white-space:pre-wrap;overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3}
 .orig.file{display:flex;align-items:center;gap:6px;font-style:italic}.orig svg{width:16px;height:16px;fill:currentColor}
+.orig.vid{position:relative}.orig.vid .play{position:absolute;left:50%;top:calc(50% - 9px);translate:-50% -50%;display:grid;place-items:center;width:32px;height:32px;border-radius:50%;background:rgba(0,0,0,.55)}.orig.vid .play svg{width:18px;height:18px;fill:#fff}
 .orig.pic{padding:0;background:none!important}.orig.pic img{display:block;max-width:156px;max-height:156px;border-radius:18px;opacity:.5}
 .film{position:relative;display:grid;place-items:center;max-width:100%;border-radius:12px;overflow:hidden;background:#242526;color:#fff}.film.none{width:min(240px,100%);aspect-ratio:4/3}.film>*{grid-area:1/1}.film video{display:block;max-width:100%;max-height:480px}
 .film .play{position:relative;display:grid;place-items:center;width:48px;height:48px;border-radius:50%;background:rgba(0,0,0,.55)}.film .play svg{width:26px;height:26px;fill:#fff}.film small{align-self:end;justify-self:start;position:relative;margin:8px;padding:2px 8px;border-radius:10px;background:rgba(0,0,0,.55);font-size:12px}
