@@ -19,7 +19,7 @@ using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: AssemblyVersion("2.8.0.0")]
+[assembly: AssemblyVersion("2.9.0.0")]
 [assembly: AssemblyProduct("Keepbird")]
 #if UNINSTALL
 [assembly: AssemblyTitle("Remove Keepbird")]
@@ -28,7 +28,7 @@ using Microsoft.Win32;
 #endif
 
 static class Setup {
-  const string Name = "Keepbird", Version = "2.8";
+  const string Name = "Keepbird", Version = "2.9";
   // Everything that gets installed; removing deletes exactly these.
   static readonly string[] Files = { "Keepbird.exe", "node.exe", "Uninstall.exe", "Microsoft.Web.WebView2.Core.dll", "Microsoft.Web.WebView2.WinForms.dll", "WebView2Loader.dll", "WebView2-LICENSE.txt",
     "chat-saver\\chat-saver.js", "chat-saver\\reader.js", "chat-saver\\bundle.js", "chat-saver\\updater.js", "chat-saver\\app\\icon.png", "chat-saver\\viewer\\app.html", "chat-saver\\viewer\\app.css", "chat-saver\\viewer\\app.js", "chat-saver\\viewer\\paper.css", "chat-saver\\viewer\\lib.js" };
