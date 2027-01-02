@@ -1,4 +1,4 @@
 {
- "payload": "{\"apps\":{\"keepbird\":{\"version\":\"2.8\",\"url\":\"https://github.com/yohannzapata/keepbird/releases/download/v2.8/Keepbird-Setup.exe\",\"size\":36530176,\"sha256\":\"181412a19c1dd8cfab2224a9695c86e334b8854ce571dfa35706c7887d0cbd3c\",\"notes\":\"Videos are saved and play in the chat. Going up or down now also fixes messages that were saved twice or not completely. Edited messages show what they said before.\"}}}",
- "sig": "Ry1MFLMzLMfeCuyYf+HTfpRD/zzApj7hue9L0zz4EpUFYzs614B/NtPNJF77rN9GcXghui4KlkDZdUXrA6V6AQ=="
+ "payload": "{\"apps\":{\"keepbird\":{\"version\":\"2.9\",\"url\":\"https://github.com/yohannzapata/keepbird/releases/download/v2.9/Keepbird-Setup.exe\",\"size\":36533248,\"sha256\":\"e597d61e586a188739614907ae06964ee50a487c5750a142c9f6d02c9c0ba536\",\"notes\":\"Stickers, GIFs and messages that answer a video are no longer shown as videos. The video they answer shows small above them, and wrongly marked ones are corrected by themselves.\"}}}",
+ "sig": "DwqnwJCN6jMrXsAGGfAyGk+U6+tTFoBtkp3+ACrzVzkl0co+6TMoptI+DcpxDJKEs8SKCPPIE7U+eVg45d07BA=="
 }
