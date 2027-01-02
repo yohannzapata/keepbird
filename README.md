@@ -54,8 +54,9 @@ Keepbird looks for a new version when it starts and every 6 hours, or when you c
 ## Good to know
 
 - Messenger shows times only to the minute, so that's what gets saved.
-- Photos, GIFs and stickers are saved. Videos, voice messages and attached files aren't: Keepbird lists them and shows where they were sent, and you open them in Messenger.
-- Edited or unsent messages keep the version that was saved first.
+- Photos, GIFs, stickers and videos are saved. Videos over 200 MB, and ones Messenger only streams, can't be: they show as a picture, and you play them in Messenger. Voice messages and attached files aren't saved: Keepbird lists them and shows where they were sent.
+- While it scrolls, Keepbird also checks what it saved before, and fixes messages that were saved twice or not completely. The chat as it was before the first fix is kept inside its file.
+- Edited messages show the new words with "Edited" above them. Click it to see the earlier words, if they were saved. Unsent messages that were already saved stay.
 - Save only chats you're part of, and be careful with what others wrote to you.
 - It reads Messenger's web page. If Meta changes it, Keepbird may need an update.
 
