@@ -20,7 +20,10 @@ html,body{margin:0}
 .orig>div{white-space:pre-wrap;overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3}
 .orig.file{display:flex;align-items:center;gap:6px;font-style:italic}.orig svg{width:16px;height:16px;fill:currentColor}
 .orig.pic{padding:0;background:none!important}.orig.pic img{display:block;max-width:156px;max-height:156px;border-radius:18px;opacity:.5}
-.vid{font-size:.85em;opacity:.8;font-style:italic}
+.film{position:relative;display:grid;place-items:center;max-width:100%;border-radius:12px;overflow:hidden;background:#242526;color:#fff}.film.none{width:min(240px,100%);aspect-ratio:4/3}.film>*{grid-area:1/1}.film video{display:block;max-width:100%;max-height:480px}
+.film .play{position:relative;display:grid;place-items:center;width:48px;height:48px;border-radius:50%;background:rgba(0,0,0,.55)}.film .play svg{width:26px;height:26px;fill:#fff}.film small{align-self:end;justify-self:start;position:relative;margin:8px;padding:2px 8px;border-radius:10px;background:rgba(0,0,0,.55);font-size:12px}
+.edit{margin:0 10px 2px;font-size:.74em;color:#65676b}.edited{font:inherit;color:inherit;background:none;border:0;padding:0}
+.was{display:flex;flex-direction:column;gap:4px;max-width:72%;margin-top:4px;opacity:.6}.was div{padding:.45em .9em;border-radius:1.2em;border:1px solid currentColor;white-space:pre-wrap;overflow-wrap:anywhere}
 .meta{font-size:.68em;color:#8a8d91;margin:2px 10px 0}
 mark{border-radius:3px;padding:0 1px;color:#000}
 

@@ -188,7 +188,7 @@
     return `${m.mine ? 'You' : m.sender} replied${!t ? '' : self ? (m.mine ? ' to yourself' : ' to themself') : ` to ${isYou(t) ? 'you' : t}`}`;
   }
   const quoted = (m) => (m.reply && (m.quote || m.reply.image) ? `(replying to${m.reply.to ? ' ' + m.reply.to : ''}: ${m.quote || 'a photo'})` : '');
-  const attach = (m) => [...(m.images || []).map(() => '[image]'), m.video ? '[video]' : ''].filter(Boolean).join(' ');
+  const attach = (m) => [...(m.video ? [] : m.images || []).map(() => '[image]'), m.video ? '[video]' : ''].filter(Boolean).join(' ');
   const enc = new TextEncoder();
   const bytes = (t, bom) => enc.encode((bom ? '\ufeff' : '') + t);
   // Builds one export of `list` as a file: { ext, data (Uint8Array) }.
@@ -210,7 +210,7 @@
         if (S.dateLine && dk && dk !== day) { out += `\r\n--- ${fmtDate(m.ts, S.dateFmt)} ---\r\n`; day = dk; }
         const stamp = [S.msgDate && m.ts != null ? fmtDate(m.ts, S.dateFmt) : '', timeFor(m)].filter(Boolean).join(' ');
         const body = [quoted(m), (m.text || ''), S.images ? attach(m) : ''].filter(Boolean).join(' ');
-        out += m.system ? `* ${(m.text || '')}\r\n` : `${stamp ? '[' + stamp + '] ' : ''}${m.sender}: ${body}\r\n`;
+        out += m.system ? `* ${(m.text || '')}\r\n` : `${stamp ? '[' + stamp + '] ' : ''}${m.sender}: ${body}${m.edited ? ' (edited)' : ''}\r\n`;
       }
       return [{ ext: '.txt', data: bytes(out, true) }];
     }
@@ -219,7 +219,7 @@
         title: S.title || job.title, part: label || undefined, exportedAt: new Date().toISOString(), source: job.url,
         messages: list.map((m) => ({
           timestamp: m.ts != null ? new Date(m.ts).toISOString() : null, timeIsExact: !!m.exact, sender: m.system ? null : m.sender,
-          system: !!m.system, text: (m.text || ''), replyTo: (m.quote || '') || null, replyToSender: (m.reply && m.reply.to) || null, images: S.images ? (m.images || []).length : 0, video: !!m.video,
+          system: !!m.system, text: (m.text || ''), replyTo: (m.quote || '') || null, replyToSender: (m.reply && m.reply.to) || null, images: S.images && !m.video ? (m.images || []).length : 0, video: !!m.video, edited: !!m.edited,
         })),
       };
       return [{ ext: '.json', data: bytes(JSON.stringify(data, null, 2)) }];
@@ -296,8 +296,8 @@
         const im = await loadImg(imgSrc(u));
         if (im) { const s = Math.min(1, Math.min(S.imageSize, inner) / im.width); imgs.push({ im, w: Math.round(im.width * s), h: Math.round(im.height * s) }); }
       }
-      const meta = [S.msgDate && m.ts != null ? fmtDate(m.ts, S.dateFmt) : '', timeFor(m)].filter(Boolean).join(' · ');
-      const vid = m.video && S.images, bare = imgs.length && !m.text && !vid; // only pictures: no bubble
+      const meta = [m.edited ? 'Edited' : '', S.msgDate && m.ts != null ? fmtDate(m.ts, S.dateFmt) : '', timeFor(m)].filter(Boolean).join(' · ');
+      const vid = m.video && S.images && !imgs.length, bare = imgs.length && !m.text && !vid; // only pictures: no bubble
       const mh = imgs.reduce((a, i) => a + i.h + 6, 0), bw = Math.max(tx.width, vid ? 60 : 0) + px * 2;
       const bh = mh + (bare ? 0 : py * 2 + (tx.lines.length * lh + (vid ? lh : 0) || lh));
       blocks.push({ t: 'msg', m, p, tx, rep, imgs, meta, label, bare, mh, bw, bh, tight, h: (tight ? gap / 4 : gap) + (label ? 18 : 0) + (rep ? rep.h : 0) + bh + (meta ? 16 : 0) });
@@ -339,7 +339,8 @@
           for (const i of b.imgs) { const ixi = b.m.mine ? W - PAD - i.w : PAD; g.save(); g.beginPath(); g.roundRect(ixi, cy, i.w, i.h, 10); g.clip(); g.drawImage(i.im, ixi, cy, i.w, i.h); g.restore(); cy += i.h + 6; }
           if (!b.bare) { g.fillStyle = b.p.bubble; g.beginPath(); g.roundRect(x, cy, b.bw, b.bh - b.mh, 18); g.fill(); cy += py; }
           g.textBaseline = 'top';
-          if (b.m.video && S.images) { g.fillStyle = b.p.text; g.font = font(400, fs - 2); g.fillText('▶ video', x + px, cy); cy += lh; }
+          if (b.m.video && b.imgs.length) { const i = b.imgs[0], cx = (b.m.mine ? W - PAD - i.w : PAD) + i.w / 2, my = ty + i.h / 2; g.fillStyle = 'rgba(0,0,0,.55)'; g.beginPath(); g.arc(cx, my, 24, 0, 7); g.fill(); g.fillStyle = '#fff'; g.beginPath(); g.moveTo(cx - 7, my - 11); g.lineTo(cx + 12, my); g.lineTo(cx - 7, my + 11); g.fill(); }
+          if (b.m.video && S.images && !b.imgs.length) { g.fillStyle = b.p.text; g.font = font(400, fs - 2); g.fillText('▶ video', x + px, cy); cy += lh; }
           drawLines(g, b.tx.lines, x + px, cy, lh, b.p.text, 1);
           if (b.meta) { g.fillStyle = mut; g.font = font(400, 11); g.textAlign = b.m.mine ? 'right' : 'left'; g.fillText(b.meta, b.m.mine ? W - PAD - 8 : x + 8, ty + b.bh + 3); g.textAlign = 'left'; }
         }
@@ -388,6 +389,24 @@
     let at = 0; for (const [i, t, u] of linksIn(text)) { const a = anchorTo(u); a.textContent = t; parent.append(text.slice(at, i), a); at = i + t.length; }
     parent.append(text.slice(at));
   }
+  const playIcon = () => shape('M8 5.200v13.600c0 .8.900 1.300 1.600.8l10-6.800a1 1 0 0 0 0-1.600l-10-6.800c-.7-.5-1.600 0-1.600.8z');
+  // A video: its picture with a play button on it. Saved ones play right there.
+  function videoBox(m, live) {
+    const box = mk('div', 'film' + (m.images && m.images.length ? '' : ' none') + (m.clip ? '' : ' unsaved')), play = mk('span', 'play'); play.append(playIcon());
+    if (m.images && m.images.length) { const i = mk('img'); i.loading = 'lazy'; i.alt = 'video'; i.src = imgSrc(m.images[0]); box.append(i); }
+    else if (m.clip && live) { const v = mk('video'); v.preload = 'metadata'; v.muted = true; v.src = m.clip + '#t=0.1'; box.append(v); box.classList.remove('none'); }
+    box.append(play);
+    if (!m.clip) box.append(mk('small', '', live ? 'Video not saved' : 'Video'));
+    if (live && m.clip) { box.title = 'Play'; box.onclick = (e) => { e.stopPropagation(); if (box.classList.contains('on')) return; const v = mk('video'); v.controls = true; v.src = m.clip; box.classList.remove('none'); box.classList.add('on'); box.replaceChildren(v); v.play().catch(() => {}); }; }
+    return box;
+  }
+  // "Edited", like in Messenger. Click it to see what it said before.
+  function editedTag(m, live) {
+    if (!live || !m.was || !m.was.length) return mk('span', 'edited', 'Edited');
+    const b = mk('button', 'edited', 'Edited'); b.title = 'See what it said before';
+    b.onclick = () => { const w = b.closest('.msg'), old = w.querySelector('.was'); if (old) return old.remove(); const d = mk('div', 'was'); m.was.forEach((t) => d.append(mk('div', '', t))); w.append(d); };
+    return b;
+  }
   // Draws `only` (a whole part, for an export) into `host`, or what's on screen.
   function render(only, host) {
     const paper = host || $('#paper'), forExport = !!host;
@@ -428,9 +447,10 @@
       const p = person(m.sender), rep = o.quotes && m.reply, same = prev && prev.sender === m.sender && !rep;
       const wrap = mk('div', 'msg' + (m.mine ? ' mine' : '') + (same ? ' tight' : ''));
       if (live && same && lastRow) lastRow.classList.add('joined');
-      if (rep) { const h = mk('div', 'rep'); h.append(arrow(), mk('span', '', replied(m))); wrap.append(h); }
+      if (rep) { const h = mk('div', 'rep'); h.append(arrow(), mk('span', '', replied(m))); if (m.edited) h.append(mk('span', '', '·'), editedTag(m, live)); wrap.append(h); }
       else if (named(m) && !same) wrap.append(mk('div', 'who', m.sender));
-      const pics = o.images && ((m.images && m.images.length) || m.video);
+      if (m.edited && !rep) { const h = mk('div', 'edit'); h.append(editedTag(m, live)); wrap.append(h); }
+      const pics = o.images && ((m.images && m.images.length) || m.video), film = m.video ? videoBox(m, live) : null;
       const b = mk('div', 'bubble'), pb = mk('div', 'bubble media'); // pictures stand on their own, next to the text bubble
       b.style.background = p.bubble; b.style.color = p.text;
       const own = pics ? (m.text ? [pb, b] : [pb]) : [b];
@@ -442,8 +462,7 @@
         body = mk('div', 'pair'); body.append(q, ...own);
       } else if (own.length > 1) { body = mk('div', 'pair'); body.append(...own); }
       if (o.images) {
-        for (const u of m.images || []) { const i = mk('img'); i.loading = 'lazy'; i.alt = 'image'; i.src = imgSrc(u); pb.append(i); }
-        if (m.video) pb.append(mk('div', 'vid', '▶ video'));
+        if (film) pb.append(film); else for (const u of m.images || []) { const i = mk('img'); i.loading = 'lazy'; i.alt = 'image'; i.src = imgSrc(u); pb.append(i); }
       }
       if (m.text) { const t = mk('div'); if (live && !mark) withLinks(m.text, t); else withMarks(m.text, t, mark); b.append(t); }
       if (live && m.text && !m.reply && !(m.images || []).length && emoji.test(m.text)) b.classList.add('big');
@@ -712,14 +731,19 @@
       if (has.length && !a[kind].length) kind = has[0][0];
       for (const [k, name] of has) { const b = mk('button', '', name); b.append(mk('small', '', num(a[k].length))); b.setAttribute('aria-pressed', k === kind); b.onclick = () => { kind = k; drawThings(); box.scrollTop = 0; }; kinds.append(b); }
     }
-    const list = tab === 'media' ? a[kind] : a[tab], tiles = tab === 'media' && kind !== 'Video';
+    const list = tab === 'media' ? a[kind] : a[tab], tiles = tab === 'media';
     if (!list.length) { box.append(mk('p', 'none', { media: 'No photos or videos in this chat yet.', files: 'No files in this chat yet.', links: 'No links in this chat yet.' }[tab])); return; }
     if (tab === 'files') box.append(mk('p', 'hint', 'Keepbird saves the names, not the files. Click one to find it in the chat.'));
-    if (tab === 'media' && kind === 'Video') box.append(mk('p', 'hint', "Videos themselves aren't saved. Click one to find it in the chat."));
+    if (tab === 'media' && kind === 'Video') { const n = list.filter((x) => !x.m.clip).length; if (n) box.append(mk('p', 'hint', `${n === 1 ? "1 video isn't" : `${num(n)} videos aren't`} saved yet. Open this chat in Messenger here and click Go up to get ${n === 1 ? 'it' : 'them'}.`)); }
     let month = null, into = box;
     list.forEach((x, i) => {
       const mo = x.m.ts != null ? monthName(x.m.ts) : 'No date';
       if (mo !== month) { month = mo; box.append(mk('h3', '', mo)); into = mk('div', tiles ? 'tiles' : ''); box.append(into); }
+      if (tiles && kind === 'Video') {
+        const b = mk('button', 'filmtile' + (x.m.clip ? '' : ' unsaved')); b.title = byLine(x.m); b.setAttribute('aria-label', `video, ${b.title}`);
+        if (x.u) { const p = mk('img'); p.loading = 'lazy'; p.decoding = 'async'; p.alt = ''; p.src = x.u; b.append(p); }
+        const s = mk('span', 'play'); s.append(playIcon()); b.append(s); b.onclick = () => (x.m.clip ? show(list.filter((y) => y.m.clip), list.filter((y) => y.m.clip).indexOf(x)) : goTo(x.m)); into.append(b); return;
+      }
       if (tiles) {
         const b = mk('button', kind === 'Sticker' ? 'whole' : ''), p = mk('img'); p.loading = 'lazy'; p.decoding = 'async'; p.alt = ''; p.src = x.u; p.onerror = () => b.remove();
         b.title = byLine(x.m); b.setAttribute('aria-label', `${kind === 'GIF' ? kind : kind.toLowerCase()}, ${b.title}`); b.append(p); b.onclick = () => show(list, i); into.append(b); return;
@@ -751,24 +775,26 @@
   /* one picture, large */
   let big = [], bigAt = 0;
   function show(list, i) { big = list; bigAt = i; flip(0); if (!$('#big').open) $('#big').showModal(); }
+  const stopFilm = () => { const v = $('#bigFilm'); if (v.getAttribute('src')) { v.pause(); v.removeAttribute('src'); v.load(); } };
   function flip(by) {
     const i = bigAt + by; if (!big[i]) return; bigAt = i; const { m, u } = big[i];
-    $('#bigPic').src = u; $('#bigPic').alt = `Picture from ${byLine(m)}`; $('#bigWho').replaceChildren(mk('b', '', m.mine ? 'You' : m.sender), mk('small', '', m.ts != null ? when(m.ts) : ''));
+    const film = !!m.clip && m.video; $('#bigFilm').hidden = !film; $('#bigPic').hidden = film; if (film) { $('#bigFilm').src = m.clip; if (u) $('#bigFilm').poster = u; else $('#bigFilm').removeAttribute('poster'); $('#bigFilm').play().catch(() => {}); } else stopFilm();
+    if (!film) $('#bigPic').src = u; $('#bigPic').alt = `Picture from ${byLine(m)}`; $('#bigWho').replaceChildren(mk('b', '', m.mine ? 'You' : m.sender), mk('small', '', m.ts != null ? when(m.ts) : ''));
     $('#bigPrev').disabled = !big[i + 1]; $('#bigNext').disabled = !big[i - 1]; // newest first
   }
   $('#bigPrev').onclick = () => flip(1); $('#bigNext').onclick = () => flip(-1); $('#bigX').onclick = () => $('#big').close();
   $('#big').onclick = (e) => { if (e.target === $('#big')) $('#big').close(); };
-  $('#big').onclose = () => { $('#bigPic').removeAttribute('src'); };
-  $('#big').onkeydown = (e) => { if (e.key === 'ArrowLeft') flip(1); else if (e.key === 'ArrowRight') flip(-1); };
+  $('#big').onclose = () => { stopFilm(); $('#bigPic').removeAttribute('src'); };
+  $('#big').onkeydown = (e) => { if (e.target === $('#bigFilm')) return; if (e.key === 'ArrowLeft') flip(1); else if (e.key === 'ArrowRight') flip(-1); };
   $('#bigGo').onclick = () => { const m = big[bigAt].m; $('#big').close(); goTo(m); };
   $('#bigSave').onclick = async () => {
-    const { m, u } = big[bigAt];
+    const { m } = big[bigAt], u = m.video && m.clip ? m.clip : big[bigAt].u;
     try { const r = await fetch(u); if (!r.ok) throw 0; download(await r.blob(), `${job.title} ${m.ts != null ? dayKey(m.ts) : ''} ${u.split('/').pop().split('?')[0]}`.replace(/[<>:"/\\|?*]/g, '-')); } catch { $('#bigWho').textContent = "That picture couldn't be saved."; }
   };
   $('.stage').addEventListener('click', (e) => {
-    const p = e.target.closest('.bubble.media img'); if (!p || !job || !$('.stage').classList.contains('live')) return;
+    const p = e.target.closest('.bubble.media img'); if (p && p.closest('.film')) return; if (!p || !job || !$('.stage').classList.contains('live')) return;
     const uid = p.closest('[data-uid]').dataset.uid, a = collect(), list = ['Photo', 'GIF', 'Sticker', 'Video'].map((k) => a[k]).find((l) => l.some((x) => x.m.uid === uid && x.u));
-    if (list) { const pics = list.filter((x) => x.u), n = [...p.parentNode.querySelectorAll('img')].indexOf(p), here = pics.findIndex((x) => x.m.uid === uid && x.u === x.m.images[n]); show(pics, here < 0 ? pics.findIndex((x) => x.m.uid === uid) : here); }
+    if (list) { const pics = list.filter((x) => x.u && !x.m.video), n = [...p.parentNode.querySelectorAll('img')].indexOf(p), here = pics.findIndex((x) => x.m.uid === uid && x.u === x.m.images[n]); show(pics, here < 0 ? pics.findIndex((x) => x.m.uid === uid) : here); }
   });
 
   /* ---------- saved chats ---------- */
