@@ -1,4 +1,4 @@
 {
- "payload": "{\"apps\":{\"keepbird\":{\"version\":\"2.7\",\"url\":\"https://github.com/yohannzapata/keepbird/releases/download/v2.7/Keepbird-Setup.exe\",\"size\":36502528,\"sha256\":\"2051d4422bc31ab1c29ff5be39dfa67fd00988baccc029150310ab07e3bb6d80\",\"notes\":\"The person's picture shows again in chats where Meta AI was used\"}}}",
- "sig": "t5YnrKfAqlVTcHnoxd2FGAd08u9DxmR49gw8mjRBioKt+LVfU+gVbJiVOtnp1qXWkRcCyR9yu5/QtGiwAQzOAQ=="
+ "payload": "{\"apps\":{\"keepbird\":{\"version\":\"2.8\",\"url\":\"https://github.com/yohannzapata/keepbird/releases/download/v2.8/Keepbird-Setup.exe\",\"size\":36530176,\"sha256\":\"181412a19c1dd8cfab2224a9695c86e334b8854ce571dfa35706c7887d0cbd3c\",\"notes\":\"Videos are saved and play in the chat. Going up or down now also fixes messages that were saved twice or not completely. Edited messages show what they said before.\"}}}",
+ "sig": "Ry1MFLMzLMfeCuyYf+HTfpRD/zzApj7hue9L0zz4EpUFYzs614B/NtPNJF77rN9GcXghui4KlkDZdUXrA6V6AQ=="
 }
