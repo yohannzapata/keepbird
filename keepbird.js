@@ -25,7 +25,7 @@ const crypto = require("crypto");
 const zlib = require("zlib");
 const { spawn } = require("child_process");
 const bundle = require("./bundle.js");
-const VERSION = "2.7"; // changed by publish
+const VERSION = "2.8"; // changed by publish
 
 /* ---------------- settings ---------------- */
 const ROOT = __dirname;
