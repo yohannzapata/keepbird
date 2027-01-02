@@ -22,6 +22,7 @@ const fsp = fs.promises;
 const path = require("path");
 const http = require("http");
 const crypto = require("crypto");
+const zlib = require("zlib");
 const { spawn } = require("child_process");
 const bundle = require("./bundle.js");
 const VERSION = "2.7"; // changed by publish
@@ -70,6 +71,9 @@ function findChrome() {
 // Who a reply is for, and how many of its first pictures belong to the message it answers.
 const replyBits = (m) => ({ ...(typeof m.to === "string" && m.to ? { to: m.to.slice(0, 100) } : {}), ...(m.qi === 1 || (m.qi === 0 && m.images && m.images.length) ? { qi: m.qi } : {}) }); // 0 = surely its own picture
 
+// Was it edited, and what did it say before?
+const moreBits = (m) => ({ ...(m.edited ? { edited: true } : {}), ...(Array.isArray(m.was) && m.was.length ? { was: m.was.filter((x) => typeof x === "string").slice(-20) } : {}) });
+
 /* ---------------- storage ---------------- */
 const safeName = (s) => String(s).replace(/[^\w.-]+/g, "_").slice(0, 80);
 
@@ -107,6 +111,45 @@ function readArchiveFile(file) {
     try { const j = JSON.parse(t); if (ok(j) && (!best || j.messages.length > best.messages.length)) best = j; } catch { /* not this part */ }
   }
   return best ? { chat: best, fixed: true } : null;
+}
+
+// Where the messages of one moment are in the list (it's in time order).
+function slotOf(arr, ts) {
+  const find = (ok) => { let a = 0, b = arr.length; while (a < b) { const c = (a + b) >> 1; if (ok(arr[c].ts ?? -Infinity)) b = c; else a = c + 1; } return a; };
+  return [find((x) => x >= ts), find((x) => x > ts)];
+}
+// How much two texts have in common, 0 to 1.
+function alike(a, b) {
+  const pairs = (s) => { const o = new Map(); s = s.toLowerCase(); for (let i = 0; i < s.length - 1; i++) { const k = s.slice(i, i + 2); o.set(k, (o.get(k) || 0) + 1); } return o; };
+  const x = pairs(a), y = pairs(b); let n = 0; for (const [k, v] of x) n += Math.min(v, y.get(k) || 0);
+  return (2 * n) / Math.max(1, a.length + b.length - 2);
+}
+const pictures = (r) => (Array.isArray(r.images) ? r.images.filter((u) => typeof u === "string").slice(0, 20) : []);
+// How well a saved message fits one on the page. 0: it's another message.
+function fits(m, r, alias) {
+  if (!!m.system !== !!r.system) return 0;
+  if (m.system) return m.text === (r.text || "") ? (m.id === r.id ? 100 : 50) : 0;
+  const a = m.text || "", b = r.text || "", ka = kindOf(a), kb = kindOf(b), n = (r.images || []).length;
+  const same = a === b || (ka && ka === kb && (!detailOf(a) || !detailOf(b) || detailOf(a) === detailOf(b)));
+  const bare = !same && ((!a && m.images.length && kb && kb !== "File") || (!b && n && ka && ka !== "File")); // saved before its description was there
+  if (!same && !bare) return 0;
+  if (m.quote && r.quote && m.quote !== r.quote) return 0;
+  let s = bare ? 30 : 50;
+  if (m.mine !== !!r.mine) { // only a message without a description can be filed under the wrong person
+    if (!(bare || !a) && !(r.mine && !m.mine)) return 0;
+    s = 5 + (bare || (!a && m.images.length) ? 20 : 0);
+  }
+  if (m.id === r.id || (alias && alias.get(r.id) === m)) s += 40;
+  s += (m.images.length > 0) === (n > 0) ? 8 : 0; if (m.images.length && n && m.images.length !== n) s -= 3;
+  if (!!m.quote === !!r.quote) s += 3; if (!!m.video === !!r.video) s += 2;
+  return s;
+}
+// The same for two pictures with the same content.
+function picKey(key, u) {
+  const n = String(u).split("/").pop(), had = store.files.get(key), e = had && had.photos.get(n) && had.z.list.get(had.photos.get(n));
+  if (e) return e.crc + "-" + e.size;
+  if (!/^media\//.test(u)) return null;
+  try { const b = fs.readFileSync(path.join(DATA, u)); return zlib.crc32(b) + "-" + b.length; } catch { return null; }
 }
 
 class Archive {
@@ -185,30 +228,6 @@ class Archive {
     for (const m of only || chat.messages) if (!m.mine && !m.system && m.sender) m.sender = best(m.sender);
   }
 
-  // Put messages of the same minute in the order they're shown on screen.
-  reorder(chat, seen) {
-    if (!Array.isArray(seen) || seen.length < 2) return false;
-    const arr = chat.messages;
-    const pos = new Map();
-    arr.forEach((m, i) => pos.set(m.id, i));
-    const groups = new Map();
-    for (const id of new Set(seen)) {
-      const i = pos.get(id);
-      if (i == null) continue;
-      const ts = arr[i].ts;
-      if (!groups.has(ts)) groups.set(ts, []);
-      groups.get(ts).push(i);
-    }
-    let changed = false;
-    for (const idx of groups.values()) {
-      if (idx.length < 2) continue;
-      const recs = idx.map((i) => arr[i]);
-      const slots = [...idx].sort((a, b) => a - b);
-      slots.forEach((p, k) => { if (arr[p] !== recs[k]) { arr[p] = recs[k]; changed = true; } });
-    }
-    return changed;
-  }
-
   list() {
     let files = [];
     try { files = fs.readdirSync(CHATS).filter((f) => /^[^.]+\.json$/.test(f)); } catch { /* none yet */ }
@@ -218,55 +237,124 @@ class Archive {
     }).sort((a, b) => b.updatedAt - a.updatedAt);
   }
 
-  // Insert in time order. Within the same minute: right after the message
-  // that was above it on screen, otherwise first in that minute.
-  add(key, info, msgs, seen) {
-    const chat = this.get(key);
+  add(key, info, minutes) {
+    const chat = this.get(key), r = { added: 0, gaps: 0, fixed: 0, filled: [] };
     if (info.title) chat.title = info.title;
     if (info.url) chat.url = info.url;
-    const arr = chat.messages;
-    let added = 0;
     // everything added during the current run counts as "new" (not as a
     // neighbour that makes a gap); outside a run, just this batch
-    const batch = chat.runAdded || new Set();
-    const thisCall = new Set();
-    for (const m of msgs) {
-      if (!m || !m.id || chat.index.has(m.id)) continue;
-      const rec = {
-        id: m.id, ts: m.ts ?? null, exact: !!m.exact, sender: m.sender || "", mine: !!m.mine,
-        text: m.text || "", quote: m.quote || "", images: Array.isArray(m.images) ? m.images.slice(0, 20) : [],
-        video: !!m.video, system: !!m.system, ...replyBits(m),
-      };
-      if (rec.system && NOISE_SYSTEM.test(rec.text)) continue;
-      let pos = -1;
-      if (rec.ts == null) pos = 0; // only happens at the very start of a chat
-      else {
-        if (m.after && chat.index.has(m.after)) {
-          const a = arr.findIndex((x) => x.id === m.after);
-          if (a >= 0 && arr[a].ts === rec.ts) pos = a + 1;
-        }
-        if (pos < 0) { pos = arr.findIndex((x) => x.ts != null && x.ts >= rec.ts); if (pos < 0) pos = arr.length; }
-      }
-      this.normalizeSenders(chat, [rec]);
-      arr.splice(pos, 0, rec);
-      chat.index.add(rec.id);
-      batch.add(rec);
-      thisCall.add(rec);
-      added++;
-      if (rec.images.length) media.enqueue(key, rec);
-    }
+    const batch = chat.runAdded || new Set(), thisCall = new Set(); let moved = false;
+    for (const m of minutes) if (m && Array.isArray(m.rows) && m.rows.length) moved = this.minute(key, chat, m.ts ?? null, m.rows.filter((x) => x && typeof x.id === "string"), !!m.whole, r, batch, thisCall, m.next) || moved;
     // Gaps filled = new messages that landed between messages saved earlier
     // (not new ones at the end, nor older history added at the start).
-    let gaps = 0;
-    if (added) {
+    const arr = chat.messages;
+    if (r.added) {
       let first = 0, last = arr.length - 1;
       while (first < arr.length && batch.has(arr[first])) first++;
       while (last >= 0 && batch.has(arr[last])) last--;
-      for (let i = first + 1; i < last; i++) if (thisCall.has(arr[i])) gaps++;
+      for (let i = first + 1; i < last; i++) if (thisCall.has(arr[i])) r.gaps++;
     }
-    const moved = this.reorder(chat, seen);
-    if (added || moved) this.touch(key);
-    return { added, gaps };
+    if (r.added || r.fixed || moved) this.touch(key);
+    return r;
+  }
+
+  // One minute of the chat as it is on the page now, next to what's saved of it.
+  // Each message on the page gets the saved one that fits it best. What was saved
+  // half-loaded is filled in. When the whole minute was on the page, leftovers
+  // that are clearly another copy of a message go away. Anything else stays:
+  // it may have been unsent, and then this is the only place it still exists.
+  minute(key, chat, ts, rows, whole, out, batch, thisCall, next) {
+    const arr = chat.messages, at = ts == null ? [0, 0] : slotOf(arr, ts);
+    if (ts == null) while (at[1] < arr.length && arr[at[1]].ts == null) at[1]++;
+    const have = arr.slice(at[0], at[1]), free = new Set(have), home = new Map(), born = new Map(have.map((m) => [m, m.id.replace(/-\d+$/, "")]));
+    const alias = chat.alias || (chat.alias = new Map());
+    const pairs = []; rows.forEach((r, i) => { for (const m of have) { const n = fits(m, r, alias); if (n > 0) pairs.push([n, i, m]); } });
+    pairs.sort((a, b) => b[0] - a[0] || a[1] - b[1] || have.indexOf(a[2]) - have.indexOf(b[2]));
+    for (const [n, i, m] of pairs) if (n >= 20 && !home.has(i) && free.has(m)) { home.set(i, m); free.delete(m); }
+
+    // An edited message: what's left over from the same person is how it was before.
+    if (whole) rows.forEach((r, i) => {
+      if (!r.edited || !r.text || (home.has(i) && home.get(i).was)) return;
+      const was = [...free].filter((m) => !m.system && m.mine === !!r.mine && m.text && m.text !== r.text && !labelOf(m.text) && !m.images.length);
+      if (was.length > 1) was.sort((a, b) => alike(b.text, r.text) - alike(a.text, r.text)); // the other may have been unsent
+      if (!was.length || (was.length > 1 && alike(was[0].text, r.text) < 0.3)) return;
+      if (home.has(i)) { const now = home.get(i), old = was[0]; if (now.text !== r.text) return; this.keepBefore(key, chat); now.was = [...(old.was || []), old.text].slice(-20); now.edited = true; arr.splice(arr.indexOf(old, at[0]), 1); at[1]--; free.delete(old); alias.set(old.id, now); out.fixed++; return; } // both were saved
+      const m = was[0]; m.was = [...(m.was || []), m.text].slice(-20); m.text = r.text; m.edited = true; home.set(i, m); free.delete(m); out.fixed++;
+    });
+
+    const final = []; let changed = false;
+    rows.forEach((r, i) => {
+      let m = home.get(i);
+      if (!m) {
+        m = { id: r.id, ts: r.ts ?? null, exact: !!r.exact, sender: r.sender || "", mine: !!r.mine, text: r.text || "", quote: r.quote || "", images: pictures(r), video: !!r.video, system: !!r.system, ...replyBits(r), ...(r.edited ? { edited: true } : {}) };
+        if (m.system && NOISE_SYSTEM.test(m.text)) return;
+        if (chat.index.has(m.id)) { // the name is taken: by the same message at another time, or by one that was just matched to another row
+          if (arr.some((x) => x.id === m.id && x.ts !== m.ts)) return;
+          const p = m.id.replace(/-\d+$/, ""); let n = 0; while (chat.index.has(`${p}-${n}`)) n++; m.id = `${p}-${n}`; chat.index.add(m.id);
+        }
+        this.normalizeSenders(chat, [m]);
+        let pos = -1; const prev = final[final.length - 1];
+        if (prev) { pos = arr.indexOf(prev, at[0]) + 1; } else pos = at[0];
+        arr.splice(pos, 0, m); at[1]++;
+        batch.add(m); thisCall.add(m); out.added++; home.set(i, m); born.set(m, m.id.replace(/-\d+$/, ""));
+        if (m.images.length) media.enqueue(key, m);
+      } else if (this.improve(key, chat, m, r)) out.fixed++;
+      if (r.thumb && m.images.length) out.filled.push(r.id);
+      alias.set(r.id, m); chat.index.add(r.id); final.push(m);
+    });
+
+    if (whole && free.size) {
+      const gone = new Set();
+      for (const s of free) {
+        for (const [i, r] of rows.entries()) {
+          const m = home.get(i); if (!m || gone.has(s) || !(fits(s, r, alias) > 0)) continue;
+          if (born.get(s) === born.get(m)) continue; // both were on the page at the same time once: really sent twice
+          const own = s.images.map((u) => picKey(key, u)), kept = m.images.map((u) => picKey(key, u));
+          if (own.length && !kept.length) m.images = s.images;
+          else if (own.length && !m.video && !own.every((u) => u && kept.includes(u))) continue; // a picture that isn't anywhere else
+          if (s.clip && !m.clip) m.clip = s.clip;
+          m.video ||= s.video; if (!m.quote && s.quote) m.quote = s.quote; if (!m.to && s.to) Object.assign(m, replyBits(s));
+          if (s.was && !m.was) m.was = s.was;
+          gone.add(s); alias.set(s.id, m);
+        }
+      }
+      // Saved before its time was there, so it went under the minute before its own.
+      for (const s of free) if (next && !s.exact && !s.system && s.text === next && !gone.has(s) && !rows.some((r) => r.text === next)) gone.add(s);
+      if (gone.size) {
+        this.keepBefore(key, chat);
+        for (const s of gone) arr.splice(arr.indexOf(s, at[0]), 1);
+        out.fixed += gone.size;
+      }
+    }
+    // the order on the page
+    const idx = final.map((m) => arr.indexOf(m, at[0])), slots = [...idx].sort((a, b) => a - b);
+    slots.forEach((p, k) => { if (arr[p] !== final[k]) { arr[p] = final[k]; changed = true; } });
+    return changed;
+  }
+
+  // Fills in what a saved message is missing. True when something was wrong or missing.
+  improve(key, chat, m, r) {
+    let did = false; const set = (k, v) => { if (m[k] !== v) { m[k] = v; did = true; } };
+    if (m.system) return false;
+    if (r.labelled && m.id !== r.id && pictures(r).length && !chat.index.has(r.id)) { chat.alias.set(m.id, m); m.id = r.id; } // known by its complete form from now on
+    if (r.labelled && m.mine !== !!r.mine) { m.mine = !!r.mine; m.sender = r.sender || m.sender; this.normalizeSenders(chat, [m]); did = true; }
+    if (r.text && (!m.text || (m.text !== r.text && labelOf(m.text) && detailOf(r.text)))) set("text", r.text);
+    if (r.quote && !m.quote) set("quote", r.quote);
+    if (r.video && !m.video) set("video", true);
+    if (r.edited && !m.edited) set("edited", true);
+    const pics = pictures(r);
+    if (pics.length > m.images.length && !(r.thumb && m.images.length)) { m.images = pics; if (r.qi) m.qi = r.qi; media.enqueue(key, m); did = true; }
+    if (r.to && !m.to) { Object.assign(m, replyBits({ ...r, images: m.images })); did = true; }
+    return did;
+  }
+
+  // Before the first copies are taken out, the chat as it was is kept inside its own file.
+  keepBefore(key, chat) {
+    const mark = ".before-cleaning", had = store.files.get(key);
+    if (chat.keptBefore || (had && [...had.z.list.keys()].some((n) => n.includes(mark)))) return;
+    chat.keptBefore = true;
+    const { index, runAdded, alias, keptBefore, ...data } = chat;
+    try { fs.mkdirSync(CHATS, { recursive: true }); fs.writeFileSync(path.join(CHATS, `${safeName(key)}${mark}-${Date.now()}.json`), JSON.stringify(data)); } catch (e) { chat.keptBefore = false; throw e; }
   }
 
   // Only after the chat is safely in a file of its own.
@@ -301,7 +389,7 @@ class Archive {
 
   async writeNow(key) {
     const chat = this.get(key);
-    const { index, runAdded, ...data } = chat;
+    const { index, runAdded, alias, keptBefore, ...data } = chat;
     await fsp.mkdir(CHATS, { recursive: true });
     const file = this.file(key), tmp = file + ".tmp", bak = file + ".bak";
     const fh = await fsp.open(tmp, "w");
@@ -317,7 +405,7 @@ class Archive {
 // Facebook image links expire after a while, so images are downloaded once
 // and the archive points at the local copy.
 const media = {
-  queue: [], busy: false,
+  queue: [], busy: false, busyClips: 0,
   enqueue(key, rec) { this.queue.push({ key, rec }); this.pump(); },
   async pump() {
     if (this.busy) return;
@@ -360,6 +448,43 @@ const media = {
     }
   },
 };
+
+/* ---------------- videos ---------------- */
+// A video comes either as an address on Facebook's servers, or in pieces from the
+// page (encrypted chats, where only the page can read it).
+const CLIP_MAX = 200e6;
+const clips = {
+  open: new Map(), // chat|id → { file, fh, next }
+  name: (id, type) => `${safeName(id)}-v.${/webm/.test(type) ? "webm" : "mp4"}`,
+  find(key, id) { const c = archive.get(key); return c.alias?.get(id) || c.messages.find((m) => m.id === id); },
+  done(key, id, name) {
+    const m = this.find(key, id); if (!m) return false;
+    m.clip = `media/${safeName(key)}/${name}`; m.video = true; archive.touch(key); return true;
+  },
+  async take(key, o) {
+    const id = String(o.id || ""), m = id && this.find(key, id);
+    if (!m || m.clip) return { ok: false };
+    const dir = path.join(MEDIA, safeName(key)), k = key + "|" + id; await fsp.mkdir(dir, { recursive: true });
+    media.busyClips++;
+    try {
+      if (o.src) {
+        if (!/(^|\.)fbcdn\.net$|(^|\.)fbsbx\.com$/.test(new URL(o.src).hostname)) return { ok: false };
+        const res = await fetch(o.src, { redirect: "error" }), type = res.headers.get("content-type") || "";
+        if (!res.ok || +res.headers.get("content-length") > CLIP_MAX) return { ok: false };
+        const b = Buffer.from(await res.arrayBuffer()), name = this.name(m.id, type); if (!isVideo(b) || b.length > CLIP_MAX) return { ok: false };
+        await fsp.writeFile(path.join(dir, name + ".part"), b); await fsp.rename(path.join(dir, name + ".part"), path.join(dir, name));
+        return { ok: this.done(key, id, name) };
+      }
+      const part = Buffer.from(String(o.data || ""), "base64"); let x = this.open.get(k);
+      if (o.at === 0) { x = { name: this.name(m.id, String(o.mime || "")), size: 0 }; this.open.set(k, x); if (!isVideo(part)) { this.open.delete(k); return { ok: false }; } await fsp.writeFile(path.join(dir, x.name + ".part"), part); }
+      else { if (!x || x.size !== o.at || x.size + part.length > CLIP_MAX) { this.open.delete(k); return { ok: false }; } await fsp.appendFile(path.join(dir, x.name + ".part"), part); }
+      x.size += part.length;
+      if (x.size >= o.total) { this.open.delete(k); await fsp.rename(path.join(dir, x.name + ".part"), path.join(dir, x.name)); return { ok: this.done(key, id, x.name) }; }
+      return { ok: true };
+    } catch (e) { this.open.delete(k); log(`A video couldn't be saved: ${e.message}`); return { ok: false }; } finally { media.busyClips--; }
+  },
+};
+const isVideo = (b) => b.length > 64 && (b.toString("latin1", 4, 8) === "ftyp" || b.readUInt32BE(0) === 0x1a45dfa3);
 
 const archive = new Archive();
 
@@ -421,7 +546,7 @@ async function attach(target) {
       if (body == null && Array.isArray(req.postDataEntries)) {
         body = Buffer.concat(req.postDataEntries.map((e) => Buffer.from(e.bytes || "", "base64"))).toString("utf8");
       }
-      if (req.method === "POST" && body) reply = handle(JSON.parse(body));
+      if (req.method === "POST" && body) reply = await handle(JSON.parse(body));
     } catch { /* bad message */ }
     cdp.send("Fetch.fulfillRequest", {
       requestId: p.requestId, responseCode: 200,
@@ -451,18 +576,15 @@ async function attach(target) {
           oldestTs: chat.messages.reduce((a, x) => (x.ts != null && (a == null || x.ts < a) ? x.ts : a), null),
           newestTs: chat.messages.reduce((a, x) => (x.ts != null && (a == null || x.ts > a) ? x.ts : a), null),
           spans: chat.spans || [],
+          bare: chat.messages.filter((x) => (x.video || kindOf(x.text) === "Video") && (!x.images.length || !x.clip)).map((x) => x.id), // videos that aren't saved, or have no picture
         };
       case "save": {
-        const { added, gaps } = archive.add(m.chat, { title: m.title, url: m.url }, Array.isArray(m.msgs) ? m.msgs : [], m.seen);
+        const { added, gaps, fixed, filled } = archive.add(m.chat, { title: m.title, url: m.url }, Array.isArray(m.minutes) ? m.minutes : []);
+        if (fixed) fixedNow.set(m.chat, (fixedNow.get(m.chat) || 0) + fixed);
         if (added) log(`[${chat.title}] +${added} saved (${chat.messages.length} total)` + (gaps ? ` — ${gaps} of them were missing in between and went back in place` : ""));
-        return { type: "saveInfo", chat: m.chat, gaps };
+        return { type: "saveInfo", chat: m.chat, gaps, added, fixed, filled, count: chat.messages.length };
       }
-      case "fix": {
-        const want = new Map((Array.isArray(m.msgs) ? m.msgs : []).filter((x) => x && x.id).map((x) => [x.id, replyBits(x)])); let n = 0;
-        for (const x of chat.messages) { const b = want.get(x.id); if (b && b.to && !x.to) { Object.assign(x, b); n++; } }
-        if (n) archive.touch(m.chat);
-        return null;
-      }
+      case "clip": return clips.take(m.chat, m);
       case "span": {
         // a stretch of the chat that was read from end to end
         const from = m.start ? null : (typeof m.from === "number" ? m.from : undefined);
@@ -497,6 +619,8 @@ async function attach(target) {
         if (typeof m.running === "boolean") {
           progress.set(m.chat, { ...(progress.get(m.chat) || {}), running: m.running });
           chat.runAdded = m.running ? new Set() : null;
+          if (!m.running && fixedNow.get(m.chat)) log(`[${chat.title}] corrected ${fixedNow.get(m.chat)} that were saved wrong, twice or not completely.`);
+          fixedNow.delete(m.chat);
         }
         break;
       case "progress":
@@ -570,12 +694,13 @@ async function openWindow(url) {
   }
 }
 
+const fixedNow = new Map(); // chat key -> how many were corrected in this run
 const progress = new Map(); // chat key -> { at, running }
 
 /* ---------------- viewer (local only) ---------------- */
 const VIEWER = path.join(ROOT, "viewer");
 const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".json": "application/json",
-  ".png": "image/png", ".jpg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".svg": "image/svg+xml" };
+  ".png": "image/png", ".jpg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".svg": "image/svg+xml", ".mp4": "video/mp4", ".webm": "video/webm" };
 
 function sendFile(res, file) {
   fs.readFile(file, (err, buf) => {
@@ -583,6 +708,14 @@ function sendFile(res, file) {
     res.writeHead(200, { "Content-Type": TYPES[path.extname(file).toLowerCase()] || "application/octet-stream" });
     res.end(buf);
   });
+}
+// Videos are asked for piece by piece, so you can skip through them.
+function sendBytes(req, res, b, name) {
+  const type = TYPES[path.extname(name).toLowerCase()] || "application/octet-stream", m = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range || "");
+  if (!m) { res.writeHead(200, { "Content-Type": type, "Accept-Ranges": "bytes", "Content-Length": b.length }); return res.end(b); }
+  const a = +m[1], z = Math.min(b.length - 1, m[2] ? +m[2] : b.length - 1);
+  if (a > z) { res.writeHead(416, { "Content-Range": `bytes */${b.length}` }); return res.end(); }
+  res.writeHead(206, { "Content-Type": type, "Accept-Ranges": "bytes", "Content-Range": `bytes ${a}-${z}/${b.length}`, "Content-Length": z - a + 1 }); res.end(b.subarray(a, z + 1));
 }
 // resolve a URL path inside a folder, refusing anything that escapes it
 function inside(base, rel) {
@@ -612,6 +745,25 @@ function present(key, messages) {
     let pics = left.filter((m) => !hide.has(m)).length;
     for (const m of g) if (!m.images.length && !m.video && /Photo|Sticker|Attachment|Video/.test(kindOf(m.text)) && pics > 0) { hide.add(m); pics--; }
   }
+  // The same words in the same minute, once without its picture or video and once with it: that's one message.
+  // As many stay as were on the page at the same time.
+  const twins = new Map();
+  for (const m of messages) if (!m.system && m.ts != null && !hide.has(m)) { const t = kindOf(m.text) || m.text, k = `${m.ts}|${m.mine}|${t}`; if (t) { if (!twins.has(k)) twins.set(k, []); twins.get(k).push(m); } }
+  for (const g of twins.values()) if (g.length > 1) {
+    const form = (m) => `${m.images.length}|${m.video}|${m.quote}|${kindOf(m.text) ? m.text : ""}`, by = new Map();
+    for (const m of g) { const k = form(m); if (!by.has(k)) by.set(k, []); by.get(k).push(m); }
+    if (by.size < 2) continue;
+    const worth = (m) => (m.clip ? 8 : 0) + (m.images.length ? 4 : 0) + (m.video ? 2 : 0) + (m.quote ? 1 : 0), most = Math.max(...[...by.values()].map((x) => x.length));
+    const quotes = new Set(g.map((m) => m.quote).filter(Boolean)); if (quotes.size > 1) continue; // answers to different messages
+    const seenPics = new Set(); let kept = 0;
+    for (const m of [...g].sort((a, b) => worth(b) - worth(a))) {
+      const p = m.images.map(print), own = p.some((x) => !seenPics.has(x)); p.forEach((x) => seenPics.add(x));
+      if (kept < most || (own && !m.video)) kept++; else hide.add(m);
+    }
+  }
+  // Saved before its description was there, and filed under the other person. (An answer to a picture carries that picture too: not a copy.)
+  const mineToo = new Map(); for (const m of messages) if (m.mine && m.images.length && !hide.has(m) && !m.qi && !m.quote && !m.to && (!m.text || kindOf(m.text))) mineToo.set(m.ts + "|" + m.images.map(print).join(), m);
+  for (const m of messages) if (!m.system && !m.mine && !m.text && m.images.length && !hide.has(m) && mineToo.has(m.ts + "|" + m.images.map(print).join())) hide.add(m);
   // a picture saved without a description is what it was called another time
   const seen = new Map(); for (const m of messages) if (!m.system) { const k = kindOf(m.text); if (k) for (const u of m.images) seen.set(print(u), k); }
   for (const m of messages) {
@@ -620,7 +772,7 @@ function present(key, messages) {
       text = !kind ? m.text : kind === "Photo" && !gif ? detail : ""; // a photo can come with words
     // older saves don't say so, but words together with one picture are an answer to that picture
     const qi = kind && pics.length < 2 ? 0 : m.qi ?? (!m.system && !m.quote && text && pics.length === 1 && !/https?:\/\/|www\./i.test(text) ? 1 : 0), from = m.quote && last.get(m.quote);
-    const r = { uid: m.id || "m" + out.length, sender: m.sender, mine: m.mine, text, quote: m.quote, images: pics.slice(qi), video: m.video || (kind === "Video" && !pics.length), poster: "", system: m.system, ts: m.ts, exact: m.exact };
+    const r = { uid: m.id || "m" + out.length, sender: m.sender, mine: m.mine, text, quote: m.quote, images: pics.slice(qi), video: m.video || kind === "Video", clip: m.clip ? "/" + m.clip : "", edited: !!m.edited, was: m.was, system: m.system, ts: m.ts, exact: m.exact };
     if (kind && !pics.length && !r.video) r.text = [text, (kind === "File" && detail ? detail : gif ? "GIF" : kind) + " (not saved)"].filter(Boolean).join("\n");
     if (r.images.length) { const k = kind || seen.get(print(m.images[qi])); r.kind = k === "Sticker" ? k : gif ? "GIF" : k || (/\.webp$/i.test(r.images[0]) ? "Sticker" : "Photo"); }
     else if (kind === "File" || kind === "Voice message") { r.kind = kind; r.file = detail; }
@@ -792,8 +944,8 @@ const server = http.createServer(async (req, res) => {
   if (p.startsWith("/viewer/")) { const f = inside(VIEWER, p.slice(8)); return f ? sendFile(res, f) : gone(); }
   if (p.startsWith("/media/")) { 
     const f = inside(MEDIA, p.slice(7)); if (!f) return gone();
-    const key = path.basename(path.dirname(f)), name = path.basename(f); if (!store.files.get(key)?.photos.has(name)) return sendFile(res, f);
-    store.photo(key, name).then((b) => { res.writeHead(200, { "Content-Type": TYPES[path.extname(name).toLowerCase()] || "application/octet-stream" }); res.end(b); }, () => sendFile(res, f)); return;
+    const key = path.basename(path.dirname(f)), name = path.basename(f); if (!store.files.get(key)?.photos.has(name)) return fsp.readFile(f).then((b) => sendBytes(req, res, b, name), () => gone());
+    store.photo(key, name).then((b) => sendBytes(req, res, b, name), () => sendFile(res, f)); return;
   }
   gone();
 });
@@ -804,7 +956,7 @@ const server = http.createServer(async (req, res) => {
 // checked, and only then the loose ones are deleted. Files can be moved out of the folder and
 // back in at any time, also while Keepbird is open.
 const SAVED = path.join(DATA, "saved");
-const PHOTO = /^[\w-][\w.-]*\.(png|gif|webp|svg|jpg)$/;
+const PHOTO = /^[\w-][\w.-]*\.(png|gif|webp|svg|jpg|mp4|webm)$/;
 const nap = (ms) => new Promise((r) => setTimeout(r, ms));
 const sigOf = (name, s) => `${name}|${s.size}|${s.mtimeMs}`;
 const OLDER = (key, f) => f.startsWith(safeName(key) + ".") && /^[\w.-]+$/.test(f) && !/^[^.]+\.json(\.bak|\.tmp)?$/.test(f);
@@ -882,7 +1034,7 @@ const store = {
     const c = archive.get(key); if (!c.messages.length) return;
     await (archive.writing?.get(key) || Promise.resolve());
     const L = this.loose(key), had = this.files.get(key), stamp = c.updatedAt; if (!L.json && !L.photos.length && !L.pics.length && !L.older.length) return;
-    const { index, runAdded, ...data } = c, dates = new Map(); for (const m of c.messages) for (const u of m.images) dates.set(u.split("/").pop(), m.ts);
+    const { index, runAdded, alias, keptBefore, ...data } = c, dates = new Map(); for (const m of c.messages) for (const u of m.clip ? [...m.images, m.clip] : m.images) dates.set(u.split("/").pop(), m.ts);
     const check = (n) => { if (leaving) throw new Error("Keepbird is turning off."); tick(n); };
     const add = [{ name: "Messages.txt", pack: true, data: readable(c) }, { name: "chat.json", pack: true, data: Buffer.from(JSON.stringify({ keepbird: 1, ...data })) }], drop = [];
     for (const f of L.photos) { // "2026-03-01 09.05 - name.jpg", so they're in order when you open it as a folder
@@ -918,7 +1070,7 @@ const store = {
   // Every few seconds: look at the folder, then pack whatever isn't being saved anymore.
   async round() {
     if (this.busy || moving || leaving) return;
-    await this.scan(); if (this.busy || moving || leaving || media.busy) return;
+    await this.scan(); if (this.busy || moving || leaving || media.busy || media.busyClips) return;
     const ls = (d) => { try { return fs.readdirSync(d); } catch { return []; } };
     const keys = new Set([...ls(CHATS).map((f) => f.split(".")[0]), ...ls(MEDIA), ...ls(PICS).map((f) => f.replace(/_[01]$/, ""))]);
     for (const key of keys) {
@@ -956,7 +1108,7 @@ function readable(c) {
   for (const m of c.messages) {
     const d = m.ts == null ? null : new Date(m.ts), now = d && d.toDateString();
     if (now && now !== day) { out.push("", `--- ${d.toLocaleDateString("en-US", { weekday: "long", year: "numeric", month: "long", day: "numeric" })} ---`); day = now; }
-    const body = [m.quote && `(replying to: ${m.quote})`, m.text, ...m.images.map((u) => (/^media\//.test(u) ? `[photo: ${u.split("/").pop()}]` : "[photo]")), m.video && "[video]"].filter(Boolean).join(" ");
+    const body = [m.quote && `(replying to: ${m.quote})`, m.text, ...(m.video ? [] : m.images).map((u) => (/^media\//.test(u) ? `[photo: ${u.split("/").pop()}]` : "[photo]")), m.video && (m.clip ? `[video: ${m.clip.split("/").pop()}]` : "[video]"), m.edited && "(edited)"].filter(Boolean).join(" ");
     out.push(m.system ? `* ${m.text}` : `${d ? `[${pad2(d.getHours())}:${pad2(d.getMinutes())}] ` : ""}${m.sender}: ${body}`);
   }
   return Buffer.from("\ufeff" + out.join("\r\n").replace(/\r?\n/g, "\r\n"), "utf8");
@@ -972,7 +1124,7 @@ function cleanChat(o) {
   const messages = [];
   for (const m of o.messages) {
     if (!m || !s(m.id) || ids.has(m.id)) continue; ids.add(m.id);
-    messages.push({ id: m.id, ts: num(m.ts), exact: !!m.exact, sender: s(m.sender), mine: !!m.mine, text: s(m.text), quote: s(m.quote), images: (Array.isArray(m.images) ? m.images : []).map(image).filter(Boolean).slice(0, 20), video: !!m.video, system: !!m.system, ...replyBits(m) });
+    messages.push({ id: m.id, ts: num(m.ts), exact: !!m.exact, sender: s(m.sender), mine: !!m.mine, text: s(m.text), quote: s(m.quote), images: (Array.isArray(m.images) ? m.images : []).map(image).filter(Boolean).slice(0, 20), video: !!m.video, system: !!m.system, ...replyBits(m), ...moreBits(m), ...(m.clip && image(m.clip) && /\.(mp4|webm)$/.test(m.clip) ? { clip: image(m.clip) } : {}) });
   }
   return { key, title: s(o.title) || key, url: isChatUrl(s(o.url)) ? o.url : "", complete: !!o.complete, syncedTs: num(o.syncedTs), updatedAt: num(o.updatedAt) || 0, messages, v: ARCHIVE_VERSION,
     spans: (Array.isArray(o.spans) ? o.spans : []).filter((x) => x && typeof x === "object").map((x) => ({ from: num(x.from), to: num(x.to) })) };
@@ -986,7 +1138,7 @@ function mergeMessages(a, b) {
   for (const m of b) {
     const old = known.get(m.id);
     if (old && !old.to && m.to) Object.assign(old, replyBits(m));
-    if (old) { m.images.forEach((u, i) => { if (/^media\//.test(u) && old.images[i] && !/^media\//.test(old.images[i])) old.images[i] = u; }); prev = old; continue; }
+    if (old) { if (m.clip && !old.clip) old.clip = m.clip; if (m.edited && !old.edited) Object.assign(old, moreBits(m)); m.images.forEach((u, i) => { if (/^media\//.test(u) && old.images[i] && !/^media\//.test(old.images[i])) old.images[i] = u; }); prev = old; continue; }
     if (!groups.has(m.ts)) groups.set(m.ts, []);
     const g = groups.get(m.ts); g.splice(prev && prev.ts === m.ts ? g.indexOf(prev) + 1 : 0, 0, m); known.set(m.id, m); prev = m; added++;
   }
@@ -1015,10 +1167,10 @@ async function addFrom(file) {
       stop(); const had = archive.get(c.key); if (photos.length) fs.mkdirSync(mdir, { recursive: true });
       for (const [f] of photos) await fsp.rename(path.join(temp, f), path.join(mdir, f));
       if (!picCount(c.key)) for (const [i, b] of pics) { fs.mkdirSync(PICS, { recursive: true }); fs.writeFileSync(picFile(c.key, i), b); }
-      const bits = (l) => JSON.stringify(l.map((x) => [x.images, x.to])), before = bits(had.messages), m = mergeMessages(had.messages, c.messages);
+      const bits = (l) => JSON.stringify(l.map((x) => [x.images, x.to, x.clip, x.edited])), before = bits(had.messages), m = mergeMessages(had.messages, c.messages);
       if (m.added || before !== bits(m.list)) {
         had.messages = m.list; had.complete = had.complete || c.complete; had.syncedTs = Math.max(had.syncedTs || 0, c.syncedTs || 0) || null; had.url = had.url || c.url; had.spans = mergeSpans([...(had.spans || []), ...c.spans]);
-        archive.normalizeSenders(had); had.index = new Set(had.messages.map((x) => x.id)); had.updatedAt = Date.now();
+        archive.normalizeSenders(had); had.index = new Set(had.messages.map((x) => x.id)); had.alias = null; had.updatedAt = Date.now();
         clearTimeout(archive.timers.get(c.key)); await archive.write(c.key);
         await forget(c.key);
       }

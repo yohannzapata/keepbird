@@ -26,7 +26,8 @@
 
   const PACE_MS = CFG.paceMs || 1000;
   const TOP_WAIT_MS = CFG.topWaitMs || 30000; // how long the top must stay still before it counts as the first message
-  const CAUGHT_UP_MIN = 6; // this many already-saved messages on screen and nothing new = caught up
+  const LATE_MS = CFG.lateMs || 2500; // how long a message may take to show its sender and time
+  const MEDIA_MS = CFG.mediaMs || 3000; // how long to wait for a picture or video on screen
   const BOTTOM_WAIT_MS = CFG.bottomWaitMs || 15000; // how long to wait for newer messages to load when going down
 
   const NOISE = /^(enter,?|seen( by .*)?|sent|delivered|sending\.*|active now|active \d+\s*\w+ ago|typing\.*|new messages?|unread messages?|you sent|message sent .*|edited|original message:?|.+ (is|are) typing\.*|loading\.*)$/i;
@@ -49,6 +50,7 @@
     newThisRun: 0, note: "", scroller: null, hidden: false,
     at: null, lastProgress: 0,
     settled: false, switchedAt: 0, logName: "", shown: null, shownFor: null, oldLabels: null, oldName: "", last: null,
+    checked: new Map(), bare: new Set(), tries: new Map(), gaveUp: new Set(), filming: new Set(), clips: [0, 0], fixed: 0,
   };
 
   /* ---------------- helpers ---------------- */
@@ -232,7 +234,7 @@
     const raw = norm(item.innerText);
     const article = item.querySelector('[role="article"]');
     const media = article ? mediaOf(item) : { images: [], sticker: "", video: false };
-    if (!raw && !media.images.length) return null; // empty placeholder
+    if (!raw && !media.images.length && !media.video && !(article && labelOf(item))) return null; // empty placeholder
 
     if (!article) {
       const ts = parseDate(raw);
@@ -244,8 +246,9 @@
 
     // "At Monday 23:51, Nora Bell: text"
     let ts = null, sender = "", text = "";
-    const label = labelOf(item);
+    const label = labelOf(item); let labelled = false;
     if (label) {
+      labelled = true;
       const after = label.slice(3);
       const tm = TIME_RE.exec(after);
       const whenEnd = tm.index + tm[0].length;
@@ -287,83 +290,134 @@
     if (!text && media.sticker) text = `[Sticker: ${media.sticker.replace(/,?\s*sticker$/i, "")}]`;
     if (!text && !media.images.length && !media.video) return null;
 
+    // "Edited" above the message, or behind "Ana replied to Ben"
+    const edited = lines.filter((l) => /^edited$/i.test(l)).length > (/^edited$/im.test(text) ? 1 : 0) || lines.some((l) => / replied to .{1,80}·\s*edited$/i.test(l));
     const mine = /^you$/i.test(sender);
     return {
       kind: "message", sender: mine ? "You" : sender || st.title, mine, text, quote, to,
       // replying to a photo: the small first picture is the photo it answers
       qi: to && !quote && media.images.length > (text && !/^(one|\d+) .{1,40} attached(\.?$|, )/i.test(text) ? 0 : 1) ? 1 : 0,
-      images: media.images, video: media.video, ts,
+      images: media.images, video: media.video, ts, labelled, edited,
     };
   }
 
   /* ---------------- scanning: stable IDs ---------------- */
-  // ID = hash(date+minute, sender, content) + a counter for identical
-  // messages in the same minute. The top-most minute on screen may be cut off
-  // (older items not rendered yet), so it's left for the next pass unless
-  // we're at the very start of the chat.
+  // ID = hash(date+minute, sender, content) + a counter for identical messages
+  // in the same minute. Content can still change while a picture loads, so every
+  // minute is also sent as a whole: the program compares it with what's saved,
+  // fills in what was missing and takes out copies.
   function scan(atStart = false) {
     const sc = st.scroller;
-    const empty = { final: 0, known: 0, minTs: null, blank: 0 };
+    const empty = { final: 0, known: 0, minTs: null, blank: 0, waiting: 0 };
     if (!sc || !here()) return empty;
     const list = findList(sc);
     if (!list) return empty;
-    const items = [...list.children];
-    let group = null, firstGroup = !atStart, lastTs = null;
-    const counts = new Map();
-    let prevId = null, final = 0, known = 0, knownBefore = 0, minTs = null, maxTs = null, fMin = null, fMax = null;
-    const before = st.knownAtStart || st.known;
-    const fresh = [], seen = [], fix = [], told = st.told || (st.told = new Set());
-    const box = sc.getBoundingClientRect();
-    let blank = 0; // rows on screen that Messenger hasn't filled in yet
+    const items = [...list.children], now = Date.now();
+    let g0 = null, lastTs = null, cur = null, hole = false, blank = 0; // blank: rows on screen that Messenger hasn't filled in yet
+    const groups = []; // the messages on the page, minute by minute
+    const box = sc.getBoundingClientRect(), old = st.rowAge || (st.rowAge = new WeakMap());
+    const inView = (el) => { const r = el.getBoundingClientRect(); return r.height > 0 && r.bottom > box.top && r.top < box.bottom ? r : null; };
+    // on screen, or just scrolled past: a step can carry a row off the edge while it's still loading
+    const reached = (el) => { const r = el.getBoundingClientRect(), h = box.height; if (!r.height) return false; return st.phase === "down" ? r.top < box.bottom && r.bottom > box.top - h : r.bottom > box.top && r.top < box.bottom + h; };
     for (const el of items) {
       let it;
       try { it = extractItem(el); } catch { it = null; }
       if (!it) {
-        const r = el.getBoundingClientRect();
-        if (r.height > 40 && r.bottom > box.top && r.top < box.bottom && !norm(el.innerText) && !el.querySelector("img,video")) blank++;
+        old.delete(el);
+        const empty = !norm(el.innerText) && !el.querySelector("img,video"), r = inView(el);
+        if (empty && r && r.height > 40) blank++;
+        // something belongs here that can't be read yet: don't judge the minutes next to it
+        if ((empty && el.getBoundingClientRect().height > 20) || el.querySelector('[role="article"]')) { if (cur) cur.rough = true; hole = true; }
         continue;
       }
       if (it.kind === "divider") { lastTs = it.ts; continue; }
       const ts = it.ts != null ? it.ts : lastTs;
       if (ts == null && !atStart) continue; // no time known yet: wait for more to load
-      if (ts != null) { lastTs = ts; if (minTs == null || ts < minTs) minTs = ts; if (maxTs == null || ts > maxTs) maxTs = ts; }
+      if (ts != null) lastTs = ts;
       const g = ts != null ? minuteKey(ts) : "start";
-      if (g !== group) {
-        if (group !== null) firstGroup = false;
-        group = g; counts.clear();
-      }
-      if (firstGroup) continue; // possibly cut off at the top: next pass
-      const content = [it.kind, it.kind === "message" ? (it.mine ? "me" : "them") : "", it.text || "", it.quote || "",
-        it.images && it.images.length ? "img" + it.images.length : "", it.video ? "vid" : ""].join("|");
-      const n = counts.get(content) || 0;
-      counts.set(content, n + 1);
-      const id = hash(g + "|" + content) + "-" + n;
-      final++;
-      if (ts != null) { if (fMin == null || ts < fMin) fMin = ts; if (fMax == null || ts > fMax) fMax = ts; }
-      seen.push(id);
-      if (before.has(id)) knownBefore++;
-      // saved by an older Keepbird, which didn't note who a reply is for
-      if (it.to && !told.has(id)) { told.add(id); if (st.known.has(id)) fix.push({ id, to: it.to, qi: it.qi }); }
-      if (st.known.has(id)) { known++; prevId = id; continue; }
-      st.known.add(id);
-      fresh.push({
-        id, after: prevId, ts, exact: it.ts != null,
-        sender: it.kind === "system" ? "" : it.sender, mine: !!it.mine,
-        text: it.text || "", quote: it.quote || "", images: it.images || [],
-        video: !!it.video, system: it.kind === "system", to: it.to || "", qi: it.qi || 0,
-      });
-      prevId = id;
+      if (!cur || g !== g0) { g0 = g; cur = { g, rows: [], rough: hole, late: false }; groups.push(cur); }
+      hole = false;
+      // who sent it and when isn't filled in yet: give it a moment before believing it
+      if (it.kind === "message" && !it.labelled) {
+        if (!old.has(el)) old.set(el, now);
+        if (now - old.get(el) < LATE_MS) { cur.late = true; if (inView(el)) blank++; }
+      } else old.delete(el);
+      cur.rows.push({ ...it, ts, el, exact: it.ts != null });
     }
+    // The top-most minute may be cut off (older messages not loaded yet), so it's
+    // left for the next pass, unless this is the very start of the chat.
+    if (!atStart && groups.length) groups[0].late = true;
+
+    // Anything on screen that isn't complete yet gets a moment before moving on, once.
+    const due = (key) => { if (st.gaveUp.has(key)) return false; if (!st.tries.has(key)) st.tries.set(key, now); if (now - st.tries.get(key) < MEDIA_MS) return true; st.gaveUp.add(key); return false; };
+    let final = 0, known = 0, knownBefore = 0, minTs = null, maxTs = null, fMin = null, fMax = null, waiting = 0;
+    const before = st.knownAtStart || st.known, out = [];
+    groups.forEach((grp, n) => {
+      for (const r of grp.rows) if (r.ts != null) { if (minTs == null || r.ts < minTs) minTs = r.ts; if (maxTs == null || r.ts > maxTs) maxTs = r.ts; }
+      const seen = grp.rows.filter((r) => reached(r.el));
+      if (seen.length && n > 0 && n < groups.length - 1 && (grp.late || grp.rough) && due("minute " + grp.g)) waiting++;
+      for (const r of seen) if (r.kind === "message" && /^(one|\d+) .{1,40} attached/i.test(r.text || "") && !/^(one|\d+) (audio|voice|file)/i.test(r.text) && !r.images.length && !r.video && due(grp.g + r.text + grp.rows.indexOf(r))) waiting++;
+      if (grp.late) return;
+      const counts = new Map(); let news = false;
+      for (const r of grp.rows) {
+        const content = [r.kind, r.kind === "message" ? (r.mine ? "me" : "them") : "", r.text || "", r.quote || "",
+          r.images && r.images.length ? "img" + r.images.length : "", r.video ? "vid" : ""].join("|");
+        const k = counts.get(content) || 0;
+        counts.set(content, k + 1);
+        r.id = hash(grp.g + "|" + content) + "-" + k;
+        final++;
+        if (r.ts != null) { if (fMin == null || r.ts < fMin) fMin = r.ts; if (fMax == null || r.ts > fMax) fMax = r.ts; }
+        if (before.has(r.id)) knownBefore++;
+        if (st.known.has(r.id)) known++; else news = true;
+        // a video that isn't saved yet
+        r.needs = r.kind === "message" && r.video && (!st.known.has(r.id) || st.bare.has(r.id)) && !st.gaveUp.has(r.id);
+      }
+      // All of this minute is on the page when something older and something newer is too.
+      const whole = (n > 0 || atStart) && n < groups.length - 1 && !grp.rough;
+      const after = groups[n + 1] && groups[n + 1].rows[0], next = after && after.labelled ? after.text : "";
+      const sum = hash(JSON.stringify([whole, next, grp.rows.map((r) => [r.id, r.to, r.edited])]));
+      if (!news && st.checked.get(grp.g) === sum && !grp.rows.some((r) => r.needs)) return;
+      if (!news && !whole && !grp.rows.some((r) => r.needs)) return;
+      st.checked.set(grp.g, sum);
+      out.push({ ts: grp.rows[0].ts, whole, next, rows: grp.rows });
+      for (const r of grp.rows) st.known.add(r.id);
+    });
     if (st.running && st.phase === "down") { if (maxTs != null && (st.at == null || maxTs > st.at)) st.at = maxTs; }
     else if (minTs != null && st.running && (st.at == null || minTs < st.at)) st.at = minTs;
-    for (const m of fresh) if (m.ts != null) {
+    for (const m of out) if (m.ts != null) {
       if (st.oldestTs == null || m.ts < st.oldestTs) st.oldestTs = m.ts;
       if (st.newestTs == null || m.ts > st.newestTs) st.newestTs = m.ts;
     }
-    if (fix.length) send({ type: "fix", chat: st.chat, msgs: fix });
-    if (fresh.length) save(fresh, seen);
-    else if (seen.length > 1) send({ type: "save", chat: st.chat, msgs: [], seen }); // keeps same-minute order right
-    return { final, known, knownBefore, minTs, maxTs, fMin, fMax, blank };
+    if (out.length) save(out);
+    return { final, known, knownBefore, minTs, maxTs, fMin, fMax, blank, waiting };
+  }
+
+  /* ---------------- a picture of a video ---------------- */
+  // Messenger plays videos without a still picture next to them, so one is taken
+  // from the video itself. null: it hasn't loaded, or can't be read.
+  const still = (v) => {
+    if (!v.videoWidth || v.readyState < 2) return null;
+    const k = Math.min(1, 640 / Math.max(v.videoWidth, v.videoHeight)), c = document.createElement("canvas");
+    c.width = Math.max(1, Math.round(v.videoWidth * k)); c.height = Math.max(1, Math.round(v.videoHeight * k));
+    try { c.getContext("2d").drawImage(v, 0, 0, c.width, c.height); return c.toDataURL("image/jpeg", 0.82); } catch { return null; } // another site's video may not be copied
+  };
+  async function videoPicture(el) {
+    const back = [...el.querySelectorAll("*")].map((e) => [e, /url\(["']?((?:https|blob|data):[^"')]+)/.exec(getComputedStyle(e).backgroundImage || "")]).find(([e, m]) => m && e.getBoundingClientRect().width >= 64);
+    const v = el.querySelector("video");
+    if (v && /^(https?|blob|data):/.test(v.poster)) return v.poster;
+    if (back) return back[1][1];
+    if (!v) return null;
+    const src = v.currentSrc || v.src || (v.querySelector("source") || {}).src || "";
+    if (/^(https|blob):/.test(src)) { // a copy, so the one in the chat isn't touched
+      const c = document.createElement("video"); c.muted = true; c.preload = "auto"; if (/^https/.test(src)) c.crossOrigin = "anonymous";
+      const on = (name, ms) => new Promise((r) => { const t = setTimeout(() => r(false), ms); c.addEventListener(name, () => { clearTimeout(t); r(true); }, { once: true }); c.addEventListener("error", () => { clearTimeout(t); r(false); }, { once: true }); });
+      try {
+        const loaded = on("loadeddata", 6000); c.src = src;
+        if (await loaded) { const at = Math.min(0.5, (c.duration || 0) / 4); if (at > 0 && isFinite(at)) { const moved = on("seeked", 2500); c.currentTime = at; await moved; } const s = still(c); if (s) return s; }
+      } catch { /* try the one in the chat */ } finally { c.removeAttribute("src"); c.load(); }
+    }
+    if (v.readyState < 2) await new Promise((r) => { setTimeout(r, 2500); v.addEventListener("loadeddata", r, { once: true }); });
+    return still(v);
   }
 
   async function blobToDataUrl(url) {
@@ -373,15 +427,41 @@
     } catch { return url; }
   }
 
-  async function save(msgs, seen) {
-    const chat = st.chat, title = st.title, url = location.href; // reading photos takes a moment, and the chat may change meanwhile
-    for (const m of msgs) {
-      for (let i = 0; i < m.images.length; i++) {
-        if (/^blob:/.test(m.images[i])) m.images[i] = await blobToDataUrl(m.images[i]);
-      }
+  // The video itself, sent in pieces. From an address on Facebook's servers, the program gets it.
+  async function sendVideo(chat, id, src) {
+    const tell = async (o) => { const r = await fetch("/__chatsaver__", { method: "POST", body: JSON.stringify({ type: "clip", chat, id, ...o }), headers: { "Content-Type": "text/plain" } }); return ((await r.json()) || {}).ok; };
+    if (/^https:/.test(src)) return tell({ src });
+    if (!/^blob:/.test(src)) return false;
+    const blob = await (await fetch(src)).blob(), step = 3e6; // not possible for a video that's being streamed
+    if (!blob.size || blob.size > 200e6) return false;
+    for (let at = 0; at < blob.size; at += step) {
+      const data = (await new Promise((res, rej) => { const f = new FileReader(); f.onload = () => res(f.result); f.onerror = rej; f.readAsDataURL(blob.slice(at, at + step)); })).split(",")[1];
+      if (!(await tell({ at, total: blob.size, mime: blob.type, data }))) return false;
     }
-    if (chat === st.chat) { st.newThisRun += msgs.length; st.saved += msgs.length; }
-    send({ type: "save", chat, title, url, msgs, seen });
+    return true;
+  }
+
+  async function save(minutes) {
+    const chat = st.chat, title = st.title, url = location.href, last = st.lastSave || Promise.resolve(); // reading photos takes a moment, and the chat may change meanwhile
+    const ready = Promise.all(minutes.map(async (m) => ({ ts: m.ts, whole: m.whole, next: m.next, rows: await Promise.all(m.rows.map(async (r) => {
+      let images = r.images || [], thumb = false;
+      if (r.needs && !st.filming.has(r.id)) {
+        st.filming.add(r.id);
+        r.clip = true; const v = r.el.querySelector("video"); r.src = (v && (v.currentSrc || v.src || (v.querySelector("source") || {}).src)) || ""; // now: Messenger may reuse this row for another message
+        const u = images.length ? null : await videoPicture(r.el).catch(() => null);
+        if (u) { images = [u]; thumb = true; }
+      }
+      images = await Promise.all(images.map((u) => (/^blob:/.test(u) ? blobToDataUrl(u) : u)));
+      return { id: r.id, ts: r.ts, exact: r.exact, sender: r.kind === "system" ? "" : r.sender, mine: !!r.mine, labelled: !!r.labelled, text: r.text || "", quote: r.quote || "",
+        images, thumb, video: !!r.video, system: r.kind === "system", to: r.to || "", qi: r.qi || 0, edited: !!r.edited };
+    })) })));
+    st.lastSave = (async () => { const list = await ready; await last; await send({ type: "save", chat, title, url, minutes: list }); })();
+    const saved = st.lastSave, clip = st.lastClip || Promise.resolve();
+    st.lastClip = (async () => { await saved; await clip; // one video at a time, next to the messages
+      for (const m of minutes) for (const r of m.rows) if (r.clip) {
+        const ok = await sendVideo(chat, r.id, r.src).catch(() => false);
+        st.filming.delete(r.id); st.clips[ok ? 0 : 1]++; if (chat === st.chat) { if (ok) st.bare.delete(r.id); st.gaveUp.add(r.id); }
+      } })(); // in the order they were read
     panel();
   }
 
@@ -408,7 +488,7 @@
     st.running = true;
     st.knownAtStart = new Set(st.known);
     st.gapsThisRun = 0;
-    st.newThisRun = 0;
+    st.newThisRun = 0; st.fixed = 0; st.clips = [0, 0]; st.checked = new Map(); st.tries = new Map(); st.gaveUp = new Set(); // look at everything again
     st.topSince = 0;
     st.bottomSince = 0;
     st.lastSize = 0;
@@ -454,6 +534,9 @@
     st.phase = null;
     st.knownAtStart = null;
     if (st.gapsThisRun) note += ` (${st.gapsThisRun} of them were missing in between and were put back in place.)`;
+    if (st.fixed) note += ` Corrected ${st.fixed} saved earlier.`;
+    if (st.clips[0]) note += ` Saved ${st.clips[0]} video${st.clips[0] > 1 ? "s" : ""}.`;
+    if (st.clips[1]) note += ` ${st.clips[1]} video${st.clips[1] > 1 ? "s" : ""} couldn't be saved.`;
     st.note = note;
     const where = st.at != null ? ` Reached ${fmtWhen(st.at)}.` : "";
     send({ type: "log", chat: st.chat, running: false, text: `${note}${where} (${st.newThisRun} new, ${st.saved} saved in total)` });
@@ -482,6 +565,15 @@
     if (st.runSpan) send({ type: "span", chat: st.chat, from: st.runSpan.from, to: st.runSpan.to, start: false });
   }
 
+  function holdOn(sc, r) {
+    const y = Math.round(sc.scrollTop);
+    if (!st.hold || Math.abs(st.hold.y - y) > 2) st.hold = { y, since: Date.now() };
+    const spent = Date.now() - st.hold.since, film = st.filming.size;
+    if (!((r.blank || r.waiting) && spent < MEDIA_MS + 500) && !(film && spent < 30000)) return false;
+    schedule(Math.min(PACE_MS, 300));
+    return true;
+  }
+
   function tick() {
     if (!st.running) return;
     if (chatKeyFromUrl() !== st.chat) return stop("You switched chats, so it stopped.");
@@ -498,11 +590,8 @@
     // going until the first message of the chat, or until you click Stop.
     const allKnown = r.final > 0 && r.known === r.final;
     const size = sc.scrollHeight;
-    // Part of the screen not drawn yet: give it a moment so nothing is skipped.
-    if (r.blank && st.waitedAt !== sc.scrollTop) {
-      st.waitedAt = sc.scrollTop;
-      return schedule(PACE_MS);
-    }
+    // Part of the screen not drawn or loaded yet: give it a moment so nothing is skipped.
+    if (holdOn(sc, r)) return;
     if (sc.scrollTop > 2) {
       if (r.blank) flushSpan(); // moving on past something not drawn: don't count it as checked
       sc.scrollTop = Math.max(0, sc.scrollTop - sc.clientHeight * 0.8);
@@ -536,7 +625,7 @@
 
   function tickDown(sc, r) {
     const size = sc.scrollHeight;
-    if (r.blank && st.waitedAt !== sc.scrollTop) { st.waitedAt = sc.scrollTop; return schedule(PACE_MS); }
+    if (holdOn(sc, r)) return;
     const atBottom = sc.scrollTop + sc.clientHeight >= size - 2;
     if (!atBottom) {
       if (r.blank) flushSpan();
@@ -598,14 +687,15 @@
     st.chat = key; st.ready = false; st.known = new Set(); st.saved = 0; st.complete = false; st.syncedTs = null; st.spans = [];
     st.note = ""; st.scroller = null; st.at = null; st.title = "";
     st.oldLabels = st.shownFor && st.shownFor !== key ? st.shown : null; st.oldName = st.logName;
-    st.settled = false; st.switchedAt = Date.now(); st.last = null; st.told = null;
+    st.settled = false; st.switchedAt = Date.now(); st.last = null;
+    st.checked = new Map(); st.bare = new Set(); st.tries = new Map(); st.gaveUp = new Set();
     panel();
   }, 500);
 
   // Replies from the program
   function receive(m) {
     if (m.type === "chatInfo" && m.chat === st.chat) {
-      st.known = new Set(m.known || []);
+      st.known = new Set(m.known || []); st.bare = new Set(m.bare || []);
       st.complete = !!m.complete;
       st.syncedTs = m.syncedTs ?? null;
       st.oldestTs = m.oldestTs ?? null;
@@ -615,6 +705,8 @@
       st.ready = true;
       panel();
     } else if (m.type === "saveInfo" && m.chat === st.chat) {
+      st.saved = m.count ?? st.saved;
+      if (st.running) { st.newThisRun += m.added || 0; st.fixed += m.fixed || 0; }
       // the program saw that some went in between already-saved messages
       if (m.gaps && st.running) { st.gapsThisRun = (st.gapsThisRun || 0) + m.gaps; panel(); }
     } else if (m.type === "syncInfo" && m.chat === st.chat) {
